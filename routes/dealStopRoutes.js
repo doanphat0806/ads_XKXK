@@ -168,6 +168,46 @@ router.get('/return-rate-days', async (req, res) => {
   }
 });
 
+// Luu rieng so ngay TL hoan (PUT /state bo qua truong nay - xem comment o do).
+router.put('/return-rate-days', async (req, res) => {
+  try {
+    const days = Math.floor(Number(req.body?.returnRateDays));
+    if (!Number.isFinite(days) || days < 1 || days > 3650) {
+      return res.status(400).json({ error: 'So ngay khong hop le (1 - 3650)' });
+    }
+
+    const result = await enqueueDealStopWrite(async () => {
+      const now = new Date();
+      const config = await getAppConfig({ fresh: true });
+      const currentState = normalizeDealStopOrderState(config?.dealStopOrderState || {});
+      const updatedAt = now.toISOString();
+      // Chi $set 2 truong con, khong ghi lai ca state
+      await Config.findOneAndUpdate(
+        { key: 'app' },
+        {
+          $set: {
+            'dealStopOrderState.returnRateDays': days,
+            'dealStopOrderState.updatedAt': updatedAt,
+            updatedAt: now
+          }
+        },
+        { upsert: true }
+      ).lean();
+      clearAppConfigCache();
+      return { previousUpdatedAt: currentState.updatedAt || '', updatedAt };
+    });
+
+    res.json({
+      ok: true,
+      returnRateDays: days,
+      state: { updatedAt: result.updatedAt },
+      previousUpdatedAt: result.previousUpdatedAt
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 router.get('/state', async (req, res) => {
   try {
     const config = await getAppConfig();
@@ -313,6 +353,9 @@ router.put('/state', async (req, res) => {
         rowsByTab: preserveFastSaveFields(incomingState.rowsByTab, currentState.rowsByTab, directInputByTab),
         // Map ghi chu/order size chi duoc sua qua PATCH /state/row, khong lay tu client.
         directInputByTab,
+        // So ngay TL hoan chi sua qua PUT /return-rate-days. Khong lay tu snapshot client:
+        // tab nao dang mo ban cu (chua F5) cu 60s tu luu ca bang se ghi de ve mac dinh 45.
+        returnRateDays: currentState.returnRateDays,
         updatedAt: now.toISOString(),
         updatedBy: String(req.currentUser?.displayName || req.currentUser?.username || '').trim()
       });

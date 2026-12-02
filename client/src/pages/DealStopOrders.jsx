@@ -772,7 +772,7 @@ export default function DealStopOrders() {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [actualQtyByCode, columnVisibility, config, hiddenCodes, returnRateDays, rowsByTab, scheduleSaveSharedState, staffList]);
+  }, [actualQtyByCode, columnVisibility, config, hiddenCodes, rowsByTab, scheduleSaveSharedState, staffList]);
 
   React.useEffect(() => () => {
     if (saveTimerRef.current) {
@@ -1276,9 +1276,19 @@ export default function DealStopOrders() {
     const nextDays = normalizeReturnRateDays(String(returnRateDaysInput || '').trim());
     setReturnRateDaysInput(String(nextDays));
     if (nextDays === returnRateDays) return;
+    const previousDays = returnRateDays;
     mergeInputsRef.current = { ...mergeInputsRef.current, returnRateDays: nextDays };
     setReturnRateDays(nextDays);
     toast(`Đang tính lại tỉ lệ hoàn ${nextDays} ngày gần nhất...`, { autoClose: 2000 });
+    // Luu rieng qua endpoint nay - PUT /state (luu ca bang) khong ghi truong nay nua
+    api('PUT', '/deal-stop/return-rate-days', { returnRateDays: nextDays }, { timeoutMs: 30000 })
+      .then(res => acknowledgeOwnWrite(res))
+      .catch(error => {
+        toast.error(`Lưu số ngày TL hoàn lỗi: ${error.message}`);
+        mergeInputsRef.current = { ...mergeInputsRef.current, returnRateDays: previousDays };
+        setReturnRateDays(previousDays);
+        setReturnRateDaysInput(String(previousDays));
+      });
   };
 
   const handleRefreshFilters = () => {
