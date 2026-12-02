@@ -5923,6 +5923,23 @@
       background: #fff;
     }
 
+    #page-deal-stop-orders .deal-return-days {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: default;
+    }
+
+    #page-deal-stop-orders .deal-return-days input {
+      width: 56px;
+      height: 26px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 0 6px;
+      font: inherit;
+      text-align: right;
+    }
+
     #page-deal-stop-orders .deal-dropdown {
       position: relative;
     }

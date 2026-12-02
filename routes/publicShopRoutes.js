@@ -716,7 +716,8 @@ router.get('/deal-stop', async (req, res) => {
     let rows = await getDealStopRows({
       fromDate,
       toDate,
-      accountIds: facebookAccounts.map(acc => acc._id)
+      accountIds: facebookAccounts.map(acc => acc._id),
+      returnDays: req.query.returnDays
     });
 
     if (search) {

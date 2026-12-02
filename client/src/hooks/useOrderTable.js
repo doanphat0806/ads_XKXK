@@ -15,8 +15,8 @@ import { normalizeForSearch } from '../utils/formatters';
 
 const columnHelper = createColumnHelper();
 
-function buildColumns() {
-  return ORDER_COLUMN_CONFIG.map(config => columnHelper.accessor(config.id, {
+function buildColumns(columnConfig = ORDER_COLUMN_CONFIG) {
+  return columnConfig.map(config => columnHelper.accessor(config.id, {
     id: config.id,
     header: config.header,
     enableSorting: config.enableSorting !== false,
@@ -40,6 +40,8 @@ function buildGroupSummary(rows) {
   const daHoan = sumField(rows, 'daHoan');
   const giaoKhongThanh = sumField(rows, 'giaoKhongThanh');
   const returnDenominator = daNhan + dangHoan + daHoan + giaoKhongThanh;
+  const recentDaNhan = sumField(rows, 'tiLeHoanGanDayDaNhan');
+  const recentHoan = sumField(rows, 'tiLeHoanGanDayHoan');
 
   return {
     slKhachDat: sumField(rows, 'slKhachDat'),
@@ -50,6 +52,8 @@ function buildGroupSummary(rows) {
     // Ti le hoan tong hop theo so luong thuc te (dangHoan + daHoan + giaoKhongThanh) / (daNhan + dangHoan + daHoan + giaoKhongThanh)
     // thay vi trung binh cong tung dong, de phan anh dung ti le hoan chung cua ca nhan vien.
     tiLeHoanTong: returnDenominator > 0 ? (dangHoan + daHoan + giaoKhongThanh) / returnDenominator : 0,
+    // Ti le hoan N ngay gan nhat tong hop theo so luong (giong tiLeHoanTong)
+    tiLeHoanGanDayTong: recentDaNhan + recentHoan > 0 ? recentHoan / (recentDaNhan + recentHoan) : 0,
     tiLeShip: averageRate(rows, 'tiLeShip'),
     cpo: averageRate(rows, 'cpo'),
     daNhan,
@@ -66,6 +70,7 @@ function buildSearchIndex(row) {
 
 export function useOrderTable({
   rows,
+  columnConfig = ORDER_COLUMN_CONFIG,
   staffList = DEFAULT_STAFF_LIST,
   searchTerm,
   sorting,
@@ -85,7 +90,7 @@ export function useOrderTable({
     return validRows.filter(row => buildSearchIndex(row).includes(normalizedSearch));
   }, [validRows, searchTerm]);
 
-  const columns = useMemo(() => buildColumns(), []);
+  const columns = useMemo(() => buildColumns(columnConfig), [columnConfig]);
 
   const table = useReactTable({
     data: filteredRows,

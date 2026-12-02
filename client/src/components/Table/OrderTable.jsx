@@ -22,6 +22,7 @@ function GroupSummaryRow({ group, visibleColumns }) {
         if (column.id === 'tongDaShip') value = formatCompactInt(group.summary.tongDaShip);
         if (column.id === 'tiLeDat') value = formatPercent(group.summary.tiLeDat);
         if (column.id === 'tiLeHoan') value = formatPercent(group.summary.tiLeHoanTong);
+        if (column.id === 'tiLeHoanGanDay') value = formatPercent(group.summary.tiLeHoanGanDayTong);
 
         return (
           <td key={column.id} className={`${column.sticky ? 'is-sticky-col' : ''} align-${column.align || 'left'}`}>

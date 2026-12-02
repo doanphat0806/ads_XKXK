@@ -28,6 +28,35 @@ const {
   setOrderDerivedCache
 } = require('../utils/cacheManager');
 const { extractInventoryProductCode, getCampaignSkuCandidates } = require('../utils/productCodeUtils');
+const { getVnDateKeyFromDateValue, dateKeyFromVnOffset } = require('../utils/timeUtils');
+
+const DEAL_STOP_RETURN_DAYS_DEFAULT = 45;
+const DEAL_STOP_RETURN_DAYS_MAX = 3650;
+// Thu tu cac phan tu trong mang dem theo ngay: [daNhan, dangHoan, daHoan, giaoKhongThanh]
+const RETURN_STATUS_INDEX = { received: 0, returning: 1, returned: 2, undelivered: 3 };
+
+function normalizeReturnDays(value) {
+  const days = Math.floor(Number(value));
+  if (!Number.isFinite(days) || days <= 0) return DEAL_STOP_RETURN_DAYS_DEFAULT;
+  return Math.min(days, DEAL_STOP_RETURN_DAYS_MAX);
+}
+
+// Ti le hoan trong N ngay gan nhat (tinh theo ngay tao don, gio VN, tinh ca hom nay).
+function calcRecentReturnRate(returnByDay = {}, fromDateKey = '') {
+  let daNhan = 0;
+  let hoan = 0;
+  Object.entries(returnByDay).forEach(([dateKey, counts]) => {
+    if (dateKey < fromDateKey) return;
+    daNhan += counts[0];
+    hoan += counts[1] + counts[2] + counts[3];
+  });
+  const denominator = daNhan + hoan;
+  return {
+    rate: denominator > 0 ? hoan / denominator : 0,
+    daNhan,
+    hoan
+  };
+}
 
 function isDealStopUnshippedOrder(order = {}) {
   const rawStatus = order.status || order.rawData?.status_name || order.rawData?.status || '';
@@ -250,6 +279,8 @@ function buildDealStopRows(orderRows = [], campaignRows = []) {
     const shipped = !isDealStopUnshippedOrder(order);
     // Tag va moc thoi gian la cua ca don -> tinh 1 lan/don thay vi moi san pham trong don
     const orderSortKey = getOrderSortKey(order);
+    const returnStatusIndex = RETURN_STATUS_INDEX[returnStatus];
+    const orderDateKey = returnStatusIndex === undefined ? '' : getVnDateKeyFromDateValue(order.createdAt);
     let orderHasAllowedTag;
 
     getOrderItemsFromRaw(order.rawData || {}).forEach(item => {
@@ -294,7 +325,10 @@ function buildDealStopRows(orderRows = [], campaignRows = []) {
             orderSizeFZ: 0
           },
           _firstOrderMeta: null,
-          _hasAllowedTag: false
+          _hasAllowedTag: false,
+          // { [YYYY-MM-DD]: [daNhan, dangHoan, daHoan, giaoKhongThanh] } - de tinh ti le hoan
+          // N ngay gan nhat ma khong phai tinh lai ca bang khi doi so ngay.
+          _returnByDay: {}
         };
       }
 
@@ -306,6 +340,10 @@ function buildDealStopRows(orderRows = [], campaignRows = []) {
       if (returnStatus === 'returned') row.daHoan += quantity;
       if (returnStatus === 'undelivered') row.giaoKhongThanh += quantity;
       if (shipped && !returnStatus) row.dangGuiHang += quantity;
+      if (orderDateKey) {
+        const dayCounts = row._returnByDay[orderDateKey] || (row._returnByDay[orderDateKey] = [0, 0, 0, 0]);
+        dayCounts[returnStatusIndex] += quantity;
+      }
 
       const sizeFieldKey = getSizeFieldKey(item);
       if (sizeFieldKey) {
@@ -416,7 +454,7 @@ function computeDealStopRowsOnce({ rowsCacheKey, campaignCacheKey, orderVersion,
  * Co ban cu thi tra ngay va tinh lai ngam; SL da dat (don nhap hang) luon tinh moi.
  * @param {{ fromDate: string, toDate: string, accountIds: Array }} input
  */
-async function getDealStopRows({ fromDate, toDate, accountIds = [] }) {
+async function getDealStopRows({ fromDate, toDate, accountIds = [], returnDays = DEAL_STOP_RETURN_DAYS_DEFAULT }) {
   const campaignMatch = {
     accountId: { $in: accountIds }
   };
@@ -453,7 +491,10 @@ async function getDealStopRows({ fromDate, toDate, accountIds = [] }) {
     }
   }
   const purchasePlacedQtyByCode = await purchasePlacedQtyPromise;
-  return dealStopRows.map(row => {
+  const recentReturnDays = normalizeReturnDays(returnDays);
+  const recentReturnFromDateKey = dateKeyFromVnOffset(-(recentReturnDays - 1));
+  return dealStopRows.map(({ _returnByDay, ...row }) => {
+    const recentReturn = calcRecentReturnRate(_returnByDay || {}, recentReturnFromDateKey);
     const slKhachDat = Number(row.slKhachDat || 0);
     const slThucDat = Number(purchasePlacedQtyByCode[row.ma] || 0);
     const tiLeHoan = Number(row.tiLeHoan || 0);
@@ -469,6 +510,9 @@ async function getDealStopRows({ fromDate, toDate, accountIds = [] }) {
       slThucDat,
       slCanDatThem,
       slChenh: slKhachDat - slThucDat,
+      tiLeHoanGanDay: recentReturn.rate,
+      tiLeHoanGanDayDaNhan: recentReturn.daNhan,
+      tiLeHoanGanDayHoan: recentReturn.hoan,
       tiLeDat: slKhachDat > 0 ? slThucDat / slKhachDat : 0,
       tiLeShip: slKhachDat > 0 ? tongDaShip / slKhachDat : 0
     };
@@ -479,5 +523,7 @@ module.exports = {
   getDealStopRows,
   buildDealStopRows,
   buildPurchasePlacedQtyByCode,
-  isDealStopUnshippedOrder
+  isDealStopUnshippedOrder,
+  normalizeReturnDays,
+  DEAL_STOP_RETURN_DAYS_DEFAULT
 };

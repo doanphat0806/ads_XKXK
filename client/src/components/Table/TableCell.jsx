@@ -62,7 +62,7 @@ function CellInner({
   if (id === 'ma' && (Number(row.tiLeHoan || 0) >= 0.39 || Number(row.cpo || 0) > CPO_CODE_WARNING_LIMIT)) toneClass = 'tone-danger-strong';
   if (id === 'slCanDatThem') toneClass = colorRules.getSLCanDatThemColor(value);
   if (id === 'tiLeDat') toneClass = colorRules.getTiLeDatColor(value);
-  if (id === 'tiLeHoan') toneClass = colorRules.getTiLeHoanColor(value);
+  if (id === 'tiLeHoan' || id === 'tiLeHoanGanDay') toneClass = colorRules.getTiLeHoanColor(value);
   if (id === 'tiLeShip') toneClass = colorRules.getTiLeShipColor(value);
 
   const isCodeColumn = id === 'ma';

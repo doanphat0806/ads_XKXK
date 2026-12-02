@@ -3667,7 +3667,13 @@ app.get('/api/orders/deal-stop-rows', async (req, res) => {
     const facebookAccounts = await Account.find(withUserFilter(req, buildAccountProviderFilter('facebook')))
       .select('_id')
       .lean();
-    const rows = await getDealStopRows({ fromDate, toDate, accountIds: facebookAccounts.map(account => account._id) });
+    // returnDays: so ngay gan nhat de tinh cot "TL hoan N ngay" (service tu kep gioi han, mac dinh 45)
+    const rows = await getDealStopRows({
+      fromDate,
+      toDate,
+      accountIds: facebookAccounts.map(account => account._id),
+      returnDays: req.query.returnDays
+    });
 
     res.json({
       ok: true,

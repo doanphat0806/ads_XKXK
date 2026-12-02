@@ -54,6 +54,8 @@ export const ORDER_COLUMN_CONFIG = [
   { id: 'slChenh', header: 'SL Chênh', group: 'datHang', width: 106, type: 'number', editable: false, align: 'right' },
   { id: 'tiLeDat', header: 'Tỉ Lệ Đặt', group: 'tiLe', width: 104, type: 'percent', editable: false, align: 'right' },
   { id: 'tiLeHoan', header: 'Tỉ Lệ Hoàn', group: 'tiLe', width: 104, type: 'percent', editable: true, align: 'right' },
+  // Header that su do trang dat theo so ngay dang chon (getReturnRateDaysHeader)
+  { id: 'tiLeHoanGanDay', header: 'TL Hoàn 45 Ngày', group: 'tiLe', width: 118, type: 'percent', editable: false, align: 'right' },
   { id: 'dangGuiHang', header: 'Đang Gửi Hàng', group: 'giaoHang', width: 118, type: 'number', editable: true, align: 'right' },
   { id: 'tongDaShip', header: 'Tổng Đã Ship', group: 'giaoHang', width: 110, type: 'number', editable: true, align: 'right' },
   { id: 'tiLeShip', header: 'Tỉ Lệ Ship', group: 'giaoHang', width: 104, type: 'percent', editable: false, align: 'right' }
@@ -85,6 +87,19 @@ export const NUMERIC_COLUMNS = [
 ];
 
 export const PERCENT_COLUMNS = ['tiLeDat', 'tiLeHoan', 'tiLeShip'];
+
+export const DEFAULT_RETURN_RATE_DAYS = 45;
+export const MAX_RETURN_RATE_DAYS = 3650;
+
+export function normalizeReturnRateDays(value) {
+  const days = Math.floor(Number(value));
+  if (!Number.isFinite(days) || days <= 0) return DEFAULT_RETURN_RATE_DAYS;
+  return Math.min(days, MAX_RETURN_RATE_DAYS);
+}
+
+export function getReturnRateDaysHeader(days) {
+  return `TL Hoàn ${normalizeReturnRateDays(days)} Ngày`;
+}
 
 export function parseStaffPrefixes(value) {
   return String(value || '')

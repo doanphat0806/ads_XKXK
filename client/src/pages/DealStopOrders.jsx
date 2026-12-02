@@ -18,6 +18,8 @@ import {
   ORDER_COLUMN_CONFIG,
   PERCENT_COLUMNS,
   TAB_OPTIONS,
+  getReturnRateDaysHeader,
+  normalizeReturnRateDays,
   parseStaffPrefixes
 } from '../types/order.types';
 import { DEFAULT_CONFIG } from '../types/chuaCoConfig.types';
@@ -446,6 +448,7 @@ function getLocalDealStopState(activeTab) {
     staffList: loadStaffList(),
     hiddenCodes: loadHiddenCodes(),
     actualQtyByCode: loadDealStopActualQtyByCode(),
+    returnRateDays: normalizeReturnRateDays(),
     rowsByTab: {
       [activeTab]: migrateDealStopRows(
         loadRowsByTab(activeTab, []).filter(row => Number(row.slKhachDat || 0) >= 2),
@@ -474,6 +477,7 @@ function normalizeDealStopState(state = {}, activeTab) {
     actualQtyByCode: state.actualQtyByCode && typeof state.actualQtyByCode === 'object' && !Array.isArray(state.actualQtyByCode)
       ? state.actualQtyByCode
       : {},
+    returnRateDays: normalizeReturnRateDays(state.returnRateDays),
     rowsByTab: normalizeRowsByTab(state.rowsByTab, activeTab)
   };
 }
@@ -499,6 +503,9 @@ export default function DealStopOrders() {
   const [actualQtyByCode, setActualQtyByCode] = React.useState(() => initialState.actualQtyByCode);
   const [rowsByTab, setRowsByTab] = React.useState(() => initialState.rowsByTab);
   const [hiddenCodes, setHiddenCodes] = React.useState(() => initialState.hiddenCodes);
+  // So ngay cua cot "TL Hoan N Ngay" - luu chung trong state dong deal (ca nhom dung chung).
+  const [returnRateDays, setReturnRateDays] = React.useState(() => initialState.returnRateDays);
+  const [returnRateDaysInput, setReturnRateDaysInput] = React.useState(() => String(initialState.returnRateDays));
   const [searchInput, setSearchInput] = React.useState('');
   const [searchTerm, setSearchTerm] = React.useState('');
   const [sorting, setSorting] = React.useState([]);
@@ -598,6 +605,8 @@ export default function DealStopOrders() {
         setRowsByTab(nextState.rowsByTab);
         setHiddenCodes(nextState.hiddenCodes);
         setColumnVisibility(nextState.columnVisibility);
+        setReturnRateDays(nextState.returnRateDays);
+        setReturnRateDaysInput(String(nextState.returnRateDays));
         latestStateRef.current = nextState;
         setStateReady(true);
 
@@ -626,9 +635,10 @@ export default function DealStopOrders() {
       staffList,
       hiddenCodes,
       actualQtyByCode,
+      returnRateDays,
       rowsByTab
     }, activeTab);
-  }, [activeTab, actualQtyByCode, columnVisibility, config, hiddenCodes, rowsByTab, staffList]);
+  }, [activeTab, actualQtyByCode, columnVisibility, config, hiddenCodes, returnRateDays, rowsByTab, staffList]);
 
   const saveSharedState = React.useCallback((state, { silent = false } = {}) => {
     const nextState = normalizeDealStopState(state, activeTab);
@@ -762,7 +772,7 @@ export default function DealStopOrders() {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [actualQtyByCode, columnVisibility, config, hiddenCodes, rowsByTab, scheduleSaveSharedState, staffList]);
+  }, [actualQtyByCode, columnVisibility, config, hiddenCodes, returnRateDays, rowsByTab, scheduleSaveSharedState, staffList]);
 
   React.useEffect(() => () => {
     if (saveTimerRef.current) {
@@ -794,15 +804,16 @@ export default function DealStopOrders() {
   // Doc gia tri moi nhat qua ref: loadSourceRows khong bi tao lai moi khi luu cau hinh / an ma /
   // SL thuc dat (truoc day moi lan luu deu keo theo tai lai ~117k don tren server). Cac thay doi
   // do da duoc merge ngay tai cho; du lieu nguon van lam moi theo tab, nut lam moi va moi 60s.
-  const mergeInputsRef = React.useRef({ activeTab, hiddenCodes, config, actualQtyByCode });
+  const mergeInputsRef = React.useRef({ activeTab, hiddenCodes, config, actualQtyByCode, returnRateDays });
   React.useEffect(() => {
-    mergeInputsRef.current = { activeTab, hiddenCodes, config, actualQtyByCode };
-  }, [activeTab, hiddenCodes, config, actualQtyByCode]);
+    mergeInputsRef.current = { activeTab, hiddenCodes, config, actualQtyByCode, returnRateDays };
+  }, [activeTab, hiddenCodes, config, actualQtyByCode, returnRateDays]);
 
   const loadSourceRows = React.useCallback(async () => {
     if (!stateReady) return;
     try {
-      const result = await api('GET', '/orders/deal-stop-rows', null, { timeoutMs: 180000 });
+      const days = normalizeReturnRateDays(mergeInputsRef.current.returnRateDays);
+      const result = await api('GET', `/orders/deal-stop-rows?returnDays=${days}`, null, { timeoutMs: 180000 });
       const sourceRows = Array.isArray(result.rows) ? result.rows : [];
       setSourceRows(sourceRows);
       dealStopSourceRowsCache = sourceRows;
@@ -835,6 +846,19 @@ export default function DealStopOrders() {
   React.useEffect(() => {
     loadSourceRows();
   }, [loadSourceRows, activeTab]);
+
+  // Doi so ngay TL hoan -> tai lai du lieu nguon ngay (bo qua lan dau, effect tren da tai).
+  const loadedReturnRateDaysRef = React.useRef(null);
+  React.useEffect(() => {
+    if (!stateReady) return;
+    if (loadedReturnRateDaysRef.current === null) {
+      loadedReturnRateDaysRef.current = returnRateDays;
+      return;
+    }
+    if (loadedReturnRateDaysRef.current === returnRateDays) return;
+    loadedReturnRateDaysRef.current = returnRateDays;
+    loadSourceRows();
+  }, [stateReady, returnRateDays, loadSourceRows]);
 
   // Auto-refresh source rows every DEAL_STOP_AUTO_REFRESH_MS
   React.useEffect(() => {
@@ -894,6 +918,9 @@ export default function DealStopOrders() {
       setRowsByTab(mergedState.rowsByTab);
       setHiddenCodes(mergedState.hiddenCodes);
       setColumnVisibility(mergedState.columnVisibility);
+      setReturnRateDays(mergedState.returnRateDays);
+      setReturnRateDaysInput(String(mergedState.returnRateDays));
+      mergeInputsRef.current = { ...mergeInputsRef.current, returnRateDays: mergedState.returnRateDays };
       latestStateRef.current = mergedState;
       await loadSourceRows();
       const updatedBy = remoteState.updatedBy ? ` từ ${remoteState.updatedBy}` : '';
@@ -948,6 +975,15 @@ export default function DealStopOrders() {
     [actualQtyByCode]
   );
 
+  const columnConfig = React.useMemo(
+    () => ORDER_COLUMN_CONFIG.map(column => (
+      column.id === 'tiLeHoanGanDay'
+        ? { ...column, header: getReturnRateDaysHeader(returnRateDays) }
+        : column
+    )),
+    [returnRateDays]
+  );
+
   const {
     table,
     sortedRows,
@@ -957,6 +993,7 @@ export default function DealStopOrders() {
     stats
   } = useOrderTable({
     rows,
+    columnConfig,
     staffList,
     searchTerm,
     sorting,
@@ -1235,6 +1272,15 @@ export default function DealStopOrders() {
     }));
   };
 
+  const commitReturnRateDays = () => {
+    const nextDays = normalizeReturnRateDays(String(returnRateDaysInput || '').trim());
+    setReturnRateDaysInput(String(nextDays));
+    if (nextDays === returnRateDays) return;
+    mergeInputsRef.current = { ...mergeInputsRef.current, returnRateDays: nextDays };
+    setReturnRateDays(nextDays);
+    toast(`Đang tính lại tỉ lệ hoàn ${nextDays} ngày gần nhất...`, { autoClose: 2000 });
+  };
+
   const handleRefreshFilters = () => {
     setSearchInput('');
     setSearchTerm('');
@@ -1252,6 +1298,7 @@ export default function DealStopOrders() {
       await exportOrdersToExcel({
         groupedRows,
         visibility: columnVisibility,
+        columnConfig,
         filenameDate: new Date()
       });
       setExportDone(true);
@@ -1271,10 +1318,33 @@ export default function DealStopOrders() {
       <div className="deal-toolbar-card">
         <SearchBar value={searchInput} onChange={setSearchInput} />
         <ColumnToggle
-          columns={ORDER_COLUMN_CONFIG}
+          columns={columnConfig}
           visibility={columnVisibility}
           onToggle={handleToggleColumn}
         />
+        <label
+          className="deal-btn deal-btn-ghost deal-return-days"
+          title="Số ngày gần nhất (theo ngày tạo đơn) dùng để tính cột TL Hoàn N Ngày"
+        >
+          TL hoàn
+          <input
+            type="number"
+            min="1"
+            max="3650"
+            value={returnRateDaysInput}
+            disabled={!stateReady}
+            onChange={event => setReturnRateDaysInput(event.target.value)}
+            onBlur={commitReturnRateDays}
+            onKeyDown={event => {
+              if (event.key === 'Enter') event.currentTarget.blur();
+              if (event.key === 'Escape') {
+                setReturnRateDaysInput(String(returnRateDays));
+                event.currentTarget.blur();
+              }
+            }}
+          />
+          ngày
+        </label>
         <button type="button" className="deal-btn deal-btn-ghost" onClick={() => setSettingsOpen(true)} disabled={!stateReady}>
           Cấu hình tỉ lệ
         </button>

@@ -110,6 +110,8 @@ const DASHBOARD_COLUMNS = [
   { id: 'spend', label: 'Chi tiêu', group: 'performance' },
   { id: 'budget', label: 'Ngân sách', group: 'settings' },
   { id: 'returnRate', label: 'Tỉ lệ hoàn', group: 'conversion', ordersOnly: true },
+  // Label that theo so ngay dat o bang Dong deal (getRecentReturnRateLabel)
+  { id: 'recentReturnRate', label: 'Tỉ lệ hoàn 45 ngày', group: 'conversion', ordersOnly: true },
   { id: 'impressions', label: 'Hiển thị', group: 'performance' },
   { id: 'reach', label: 'Tiếp cận', group: 'performance' },
   { id: 'engagements', label: 'Tương tác', group: 'engagement' },
@@ -140,10 +142,18 @@ const DASHBOARD_COLUMN_GROUPS = [
 ];
 const DEFAULT_COLUMN_ORDER = DASHBOARD_COLUMNS.map(column => column.id);
 
-// Thu tu da luu; bo id khong con ton tai, cot moi them sau nay (chua co trong ban luu) noi vao cuoi
+// Thu tu da luu; bo id khong con ton tai, cot moi them sau nay (chua co trong ban luu) chen ngay
+// sau cot dung truoc no trong thu tu mac dinh (vd: TL hoan N ngay nam canh Ti le hoan), khong co thi noi cuoi
 const normalizeColumnOrder = (saved) => {
-  const known = Array.isArray(saved) ? saved.filter(id => DEFAULT_COLUMN_ORDER.includes(id)) : [];
-  return [...new Set([...known, ...DEFAULT_COLUMN_ORDER])];
+  const result = [...new Set(Array.isArray(saved) ? saved.filter(id => DEFAULT_COLUMN_ORDER.includes(id)) : [])];
+  if (!result.length) return [...DEFAULT_COLUMN_ORDER];
+  DEFAULT_COLUMN_ORDER.forEach((id, index) => {
+    if (result.includes(id)) return;
+    const previousIndex = index > 0 ? result.indexOf(DEFAULT_COLUMN_ORDER[index - 1]) : -1;
+    if (previousIndex >= 0) result.splice(previousIndex + 1, 0, id);
+    else result.push(id);
+  });
+  return result;
 };
 
 const normalizeColumnPresets = (value) => (Array.isArray(value)
@@ -235,6 +245,28 @@ const formatMetaExtraValue = (value, format) => {
   return formatNumber(Math.round(value));
 };
 const EMPTY_RETURN_STATS = { returned: 0, returning: 0, undelivered: 0, received: 0, denominator: 0, rate: 0 };
+// So ngay cot "Ti le hoan N ngay" - dong bo voi o "TL hoan [N] ngay" o bang Dong deal
+const DEFAULT_RECENT_RETURN_DAYS = 45;
+const getRecentReturnRateLabel = (days) => `Tỉ lệ hoàn ${days} ngày`;
+// YYYY-MM-DD (gio VN) cua ngay cach hom nay (days - 1) ngay -> khoang N ngay tinh ca hom nay
+const recentReturnFromDate = (days) => {
+  const d = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  d.setUTCDate(d.getUTCDate() - (Math.max(1, days) - 1));
+  return d.toISOString().split('T')[0];
+};
+const sumReturnStatsForCampaign = (campaignName, statsBySku) => {
+  const keys = findCampaignSkuKeys(campaignName, key => Boolean(statsBySku[key]));
+  if (!keys.length) return EMPTY_RETURN_STATS;
+  if (keys.length === 1) return toReturnStats(statsBySku[keys[0]]);
+  // Camp nhieu ma -> cong don ti le hoan cua cac ma
+  const merged = keys.map(key => toReturnStats(statsBySku[key])).reduce((acc, stats) => ({
+    returned: acc.returned + Number(stats.returned || 0),
+    returning: acc.returning + Number(stats.returning || 0),
+    received: acc.received + Number(stats.received || 0),
+    undelivered: acc.undelivered + Number(stats.undelivered || 0)
+  }), { returned: 0, returning: 0, received: 0, undelivered: 0 });
+  return toReturnStats([merged.returned, merged.returning, merged.received, merged.undelivered]);
+};
 // Server gui ti le hoan theo SKU dang gon [hoan, dang hoan, da nhan, giao khong thanh] (fields=returnStatsBySku);
 // ban cu trong cache trinh duyet van la object -> nhan ca 2 dang
 const toReturnStats = (value) => {
@@ -409,6 +441,11 @@ const CampaignRow = React.memo(function CampaignRow({
         {campaign.returnStats?.denominator > 0 ? <><div style={{ fontWeight: 'bold' }}>{formatPercent(campaign.returnRate)}</div><div style={{ fontSize: '11px', color: 'var(--muted2)' }}>{formatNumber((campaign.returnStats.returned || 0) + (campaign.returnStats.returning || 0) + (campaign.returnStats.undelivered || 0))} / {formatNumber(campaign.returnStats.denominator)}</div></> : ''}
       </td>
     ),
+    recentReturnRate: () => (
+      <td key="recentReturnRate" className="text-right" style={{ color: campaign.recentReturnStats?.denominator > 0 ? 'var(--b)' : 'var(--muted2)' }}>
+        {campaign.recentReturnStats?.denominator > 0 ? <><div style={{ fontWeight: 'bold' }}>{formatPercent(campaign.recentReturnRate)}</div><div style={{ fontSize: '11px', color: 'var(--muted2)' }}>{formatNumber((campaign.recentReturnStats.returned || 0) + (campaign.recentReturnStats.returning || 0) + (campaign.recentReturnStats.undelivered || 0))} / {formatNumber(campaign.recentReturnStats.denominator)}</div></> : ''}
+      </td>
+    ),
     impressions: () => (
       <td key="impressions" className="text-right mono-sm">{formatNumber(campaign.impressions || 0)}</td>
     ),
@@ -578,6 +615,8 @@ export default function Dashboard() {
   const [skuCounts, setSkuCounts] = useState({});
   const [skuTotal, setSkuTotal] = useState(0);
   const [returnStatsBySku, setReturnStatsBySku] = useState({});
+  const [recentReturnDays, setRecentReturnDays] = useState(DEFAULT_RECENT_RETURN_DAYS);
+  const [recentReturnStatsBySku, setRecentReturnStatsBySku] = useState({});
   const [orderReturnStats, setOrderReturnStats] = useState(EMPTY_RETURN_STATS);
   const [skuLoading, setSkuLoading] = useState(false);
   const [togglingCampaignIds, setTogglingCampaignIds] = useState(() => new Set());
@@ -658,7 +697,10 @@ export default function Dashboard() {
     };
   }, [userId, applyServerPresets]);
 
-  const availableColumns = useMemo(() => DASHBOARD_COLUMNS.filter(column => showOrders || !column.ordersOnly), [showOrders]);
+  const availableColumns = useMemo(() => DASHBOARD_COLUMNS
+    .filter(column => showOrders || !column.ordersOnly)
+    .map(column => (column.id === 'recentReturnRate' ? { ...column, label: getRecentReturnRateLabel(recentReturnDays) } : column)),
+  [showOrders, recentReturnDays]);
   const orderedMenuColumns = useMemo(() => {
     const byId = new Map(availableColumns.map(column => [column.id, column]));
     return columnOrder.map(id => byId.get(id)).filter(Boolean);
@@ -929,6 +971,32 @@ export default function Dashboard() {
     loadSkuCounts(reportFromDate, reportToDate);
   }, [reportFromDate, reportToDate, loadDashboardData, loadSkuCounts]);
 
+  // Ti le hoan N ngay gan nhat: N lay tu bang Dong deal (dung chung ca nhom), lam moi moi 5 phut
+  // de doi so ngay ben Dong deal thi Dashboard cung theo.
+  const loadRecentReturnStats = useCallback(async () => {
+    if (provider === 'shopee') return;
+    let days = DEFAULT_RECENT_RETURN_DAYS;
+    try {
+      const data = await api('GET', '/deal-stop/return-rate-days', null, { timeoutMs: 15000 });
+      const parsed = Math.floor(Number(data?.returnRateDays));
+      if (Number.isFinite(parsed) && parsed > 0) days = parsed;
+    } catch {
+      // Loi thi dung mac dinh 45 ngay
+    }
+    setRecentReturnDays(days);
+    const url = `/orders/sku-counts?fromDate=${recentReturnFromDate(days)}&toDate=${todayString()}&fields=returnStatsBySku`;
+    const cached = readResponseCache(`GET:${url}`);
+    if (cached) setRecentReturnStatsBySku(cached.returnStatsBySku || {});
+    try {
+      const data = await cachedApi('GET', url);
+      setRecentReturnStatsBySku(data.returnStatsBySku || {});
+    } catch {
+      if (!cached) setRecentReturnStatsBySku({});
+    }
+  }, [provider]);
+  useEffect(() => { loadRecentReturnStats(); }, [loadRecentReturnStats]);
+  useVisibleInterval(loadRecentReturnStats, 5 * 60 * 1000, provider !== 'shopee');
+
   // Tab an thi dung tu lam moi so don (10s/lan); mo lai tab thi tai ngay
   const refreshSkuCountsSilently = useCallback(() => {
     loadSkuCounts(reportFromDate, reportToDate, { silent: true, includeReturnStats: false });
@@ -969,18 +1037,14 @@ export default function Dashboard() {
 
   const getReturnStatsForCampaign = useCallback((campaignName) => {
     if (!campaignName || !hasReturnStatsBySku) return EMPTY_RETURN_STATS;
-    const keys = findCampaignSkuKeys(campaignName, key => Boolean(returnStatsBySku[key]));
-    if (!keys.length) return EMPTY_RETURN_STATS;
-    if (keys.length === 1) return toReturnStats(returnStatsBySku[keys[0]]);
-    // Camp nhieu ma -> cong don ti le hoan cua cac ma
-    const merged = keys.map(key => toReturnStats(returnStatsBySku[key])).reduce((acc, stats) => ({
-      returned: acc.returned + Number(stats.returned || 0),
-      returning: acc.returning + Number(stats.returning || 0),
-      received: acc.received + Number(stats.received || 0),
-      undelivered: acc.undelivered + Number(stats.undelivered || 0)
-    }), { returned: 0, returning: 0, received: 0, undelivered: 0 });
-    return toReturnStats([merged.returned, merged.returning, merged.received, merged.undelivered]);
+    return sumReturnStatsForCampaign(campaignName, returnStatsBySku);
   }, [returnStatsBySku, hasReturnStatsBySku]);
+
+  const hasRecentReturnStatsBySku = useMemo(() => Object.keys(recentReturnStatsBySku || {}).length > 0, [recentReturnStatsBySku]);
+  const getRecentReturnStatsForCampaign = useCallback((campaignName) => {
+    if (!campaignName || !hasRecentReturnStatsBySku) return EMPTY_RETURN_STATS;
+    return sumReturnStatsForCampaign(campaignName, recentReturnStatsBySku);
+  }, [recentReturnStatsBySku, hasRecentReturnStatsBySku]);
 
   // Dang chon khung gio (khac ca ngay) -> chi tieu/click/hien thi/don Meta cua camp chi tinh trong khung gio do.
   // Tiep can (va tan suat, CPP) khong cong don theo gio duoc -> an ("-") khi dang chon khung gio.
@@ -1099,6 +1163,7 @@ export default function Dashboard() {
     return filteredCampaigns.map(campaign => {
       const orderCount = showOrders ? getOrderCountForCampaign(campaign.name) : 0;
       const returnStats = showOrders ? getReturnStatsForCampaign(campaign.name) : EMPTY_RETURN_STATS;
+      const recentReturnStats = showOrders ? getRecentReturnStatsForCampaign(campaign.name) : EMPTY_RETURN_STATS;
       const metaOrders = showOrders ? Number(campaign.metaOrders || 0) : 0;
       const spend = Number(campaign.spend || 0);
       const clicks = Number(campaign.clicks || 0);
@@ -1121,6 +1186,8 @@ export default function Dashboard() {
         orderCount,
         returnStats,
         returnRate: returnStats.rate || 0,
+        recentReturnStats,
+        recentReturnRate: recentReturnStats.rate || 0,
         costPerOrder,
         costPerMessage,
         costPerClick,
@@ -1133,7 +1200,7 @@ export default function Dashboard() {
         metaOrders
       };
     });
-  }, [filteredCampaigns, getOrderCountForCampaign, getReturnStatsForCampaign, showOrders, visibleExtraColumns]);
+  }, [filteredCampaigns, getOrderCountForCampaign, getReturnStatsForCampaign, getRecentReturnStatsForCampaign, showOrders, visibleExtraColumns]);
 
   const pinnedUserId = currentUser?.id ? String(currentUser.id) : '';
   const togglePinCampaign = useCallback((campaign) => {
@@ -1189,6 +1256,12 @@ export default function Dashboard() {
         if (!a.returnStats?.denominator) return 1;
         if (!b.returnStats?.denominator) return -1;
         return dir * ((a.returnRate || 0) - (b.returnRate || 0));
+      }
+      if (sortField === 'recentReturnRate') {
+        if (!a.recentReturnStats?.denominator && !b.recentReturnStats?.denominator) return 0;
+        if (!a.recentReturnStats?.denominator) return 1;
+        if (!b.recentReturnStats?.denominator) return -1;
+        return dir * ((a.recentReturnRate || 0) - (b.recentReturnRate || 0));
       }
       return b.spend - a.spend;
     });
@@ -1383,6 +1456,7 @@ export default function Dashboard() {
           ['Loại ngân sách', isLifetimeBudgetCampaign(c) ? 'Trọn đời' : 'Hằng ngày']
         ],
         returnRate: c => [['Tỉ lệ hoàn (%)', percent(c.returnRate)]],
+        recentReturnRate: c => [[`${getRecentReturnRateLabel(recentReturnDays)} (%)`, percent(c.recentReturnRate)]],
         impressions: c => [['Hiển thị', Number(c.impressions || 0)]],
         reach: c => [['Tiếp cận', c.reachUnavailable ? '' : Number(c.reach || 0)]],
         engagements: c => [['Tương tác', Number(c.engagements || 0)]],
@@ -1442,6 +1516,7 @@ export default function Dashboard() {
     spend: { label: 'Chi Tiêu', className: 'text-right', sortField: 'spend' },
     budget: { label: 'Ngân Sách', className: 'text-right' },
     returnRate: { label: 'Tỉ lệ Hoàn', className: 'text-right', sortField: 'returnRate' },
+    recentReturnRate: { label: getRecentReturnRateLabel(recentReturnDays), className: 'text-right', sortField: 'recentReturnRate', title: 'Theo số ngày đặt ở bảng Đóng deal (ô "TL hoàn ... ngày")' },
     impressions: { label: 'Hiển thị', className: 'text-right', sortField: 'impressions' },
     reach: { label: 'Tiếp cận', className: 'text-right', sortField: 'reach' },
     engagements: { label: 'Tương tác', className: 'text-right', sortField: 'engagements' },

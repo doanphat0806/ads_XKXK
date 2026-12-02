@@ -14,10 +14,11 @@ function formatExportValue(value, type) {
 export async function exportOrdersToExcel({
   groupedRows,
   visibility,
+  columnConfig = ORDER_COLUMN_CONFIG,
   filenameDate = new Date()
 }) {
   const XLSX = await loadXlsx();
-  const columns = getVisibleExportColumns(ORDER_COLUMN_CONFIG, visibility);
+  const columns = getVisibleExportColumns(columnConfig, visibility);
   const aoa = [];
 
   aoa.push(columns.map(column => column.header));

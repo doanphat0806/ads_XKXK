@@ -10,6 +10,7 @@ const DEAL_STOP_ORDER_SIZE_FIELDS = ['orderSizeS', 'orderSizeM', 'orderSizeL', '
 const DEAL_STOP_FAST_SAVE_FIELDS = [...DEAL_STOP_ORDER_SIZE_FIELDS, 'ghiChu'];
 const DEAL_STOP_ROWS_LIMIT = 5000;
 const DEAL_STOP_DIRECT_INPUT_CODE_LIMIT = 30000;
+const DEAL_STOP_RETURN_RATE_DAYS_DEFAULT = 45;
 
 // PATCH /state/row (luu nhanh 1 dong) va PUT /state (luu toan bo bang) deu doc-sua-ghi
 // ca document Config, khong atomic. Neu 2 request chay xen ke (vd server dang tai
@@ -114,6 +115,8 @@ function normalizeDealStopOrderState(value = {}) {
       ? [...new Set(state.hiddenCodes.map(code => String(code || '').trim().toUpperCase().replace(/\s+/g, '')).filter(Boolean))].slice(0, 10000)
       : [],
     actualQtyByCode: cleanActualQtyByCode,
+    // So ngay cua cot "TL hoan N ngay" (dung chung cho ca nhom). 0 = chua dat -> client dung mac dinh.
+    returnRateDays: Math.min(3650, Math.max(0, Math.floor(Number(state.returnRateDays) || 0))),
     rowsByTab: normalizeDealStopStateRowsByTab(state.rowsByTab),
     directInputByTab: normalizeDealStopDirectInputByTab(state.directInputByTab),
     updatedAt: state.updatedAt || '',
@@ -152,6 +155,18 @@ function normalizeDealStopRowPatch(row = {}, existingRow = {}, code = '') {
 
   return nextRow;
 }
+
+// So ngay cua cot "TL hoan N ngay" (dat o bang dong deal) - endpoint nhe cho Dashboard,
+// khong phai tai ca state (rowsByTab rat nang) chi de lay 1 con so.
+router.get('/return-rate-days', async (req, res) => {
+  try {
+    const config = await getAppConfig();
+    const days = normalizeDealStopOrderState(config?.dealStopOrderState || {}).returnRateDays;
+    res.json({ ok: true, returnRateDays: days > 0 ? days : DEAL_STOP_RETURN_RATE_DAYS_DEFAULT });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 router.get('/state', async (req, res) => {
   try {
