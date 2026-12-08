@@ -6,9 +6,10 @@ const {
   hashPassword,
   normalizeUsername,
   requireAdminUser,
-  serializeAdminUser,
-  normalizeProvider
+  serializeAdminUser
 } = require('../utils/authUtils');
+// Role luu vao User (giu 'qashop'; normalizeProvider se doi qashop -> facebook)
+const { normalizeUserRole } = require('../services/posShopService');
 
 const router = express.Router();
 
@@ -51,7 +52,7 @@ router.post('/users', async (req, res) => {
       username: normalizedUsername,
       displayName: String(displayName || normalizedUsername).trim(),
       passwordHash: hashPassword(password),
-      provider: normalizeProvider(provider),
+      provider: normalizeUserRole(provider),
       active: true,
       updatedAt: new Date()
     };
@@ -79,7 +80,7 @@ router.patch('/users/:username', async (req, res) => {
       update.displayName = String(displayName || '').trim();
     }
     if (provider) {
-      const nextProvider = normalizeProvider(provider);
+      const nextProvider = normalizeUserRole(provider);
       if (username === 'admin' && nextProvider !== 'facebook') {
         return res.status(400).json({ error: 'Khong the doi provider cua tai khoan admin' });
       }

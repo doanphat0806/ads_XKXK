@@ -9,6 +9,7 @@ const { getOrderDerivedCache, setOrderDerivedCache } = require('../utils/cacheMa
 const { orderSourceState } = require('./orderSourceState');
 const { parseBoundedInt } = require('../utils/number');
 const { trackJob } = require('../utils/perfMonitor');
+const { getQaShopConfig, isQaShopConfigured, normalizeShopScope } = require('./posShopService');
 
 // Don hang tu Pancake POS -> bang Order (MongoDB). Thay cho Google Sheet: co gio tao don, ad_id, doanh thu.
 const POS_API_BASE = 'https://pos.pages.fm/api/v1';
@@ -103,8 +104,9 @@ async function getPosPage(url, params) {
 // Tai tat ca trang don trong khoang thoi gian (giay unix). byUpdatedAt: loc theo updated_at thay vi inserted_at.
 // API POS cham (~9s/trang 200 don) -> trang dau lay tong so trang, cac trang con lai tai song song.
 // status: chi lay don co trang thai nay (API mac dinh KHONG tra don da xoa, phai hoi rieng status=7).
-async function fetchPosOrderPages({ startDateTime, endDateTime, byUpdatedAt = false, status, pageSize = POS_PAGE_SIZE, concurrency = 1, onPage } = {}) {
-  const { apiKey, shopId } = await getPosCredentials();
+// creds: { apiKey, shopId } cua shop phu (QAShop); bo trong = shop chinh
+async function fetchPosOrderPages({ startDateTime, endDateTime, byUpdatedAt = false, status, pageSize = POS_PAGE_SIZE, concurrency = 1, onPage, creds } = {}) {
+  const { apiKey, shopId } = creds || await getPosCredentials();
   const orders = [];
   const loadPage = async page => {
     const params = { api_key: apiKey, page_size: pageSize, page_number: page, startDateTime, endDateTime };
@@ -293,16 +295,16 @@ async function upsertPosOrders(orders = [], shopId = '') {
   return { received: docs.length, changed };
 }
 
-async function getSyncState() {
+async function getSyncState(key = SYNC_STATE_KEY, backfillFrom = POS_BACKFILL_FROM) {
   return PosOrderSyncState.findOneAndUpdate(
-    { key: SYNC_STATE_KEY },
-    { $setOnInsert: { key: SYNC_STATE_KEY, backfillFrom: POS_BACKFILL_FROM, backfillCursor: POS_BACKFILL_FROM } },
+    { key },
+    { $setOnInsert: { key, backfillFrom, backfillCursor: backfillFrom } },
     { upsert: true, new: true }
   ).lean();
 }
 
-async function saveSyncState(updates) {
-  await PosOrderSyncState.updateOne({ key: SYNC_STATE_KEY }, { $set: { ...updates, updatedAt: new Date() } });
+async function saveSyncState(updates, key = SYNC_STATE_KEY) {
+  await PosOrderSyncState.updateOne({ key }, { $set: { ...updates, updatedAt: new Date() } });
 }
 
 // Don POS luu truoc khi co shopId trong orderId ("123" -> "<shopId>_123"). Chay 1 lan, tu bo qua khi khong con don cu.
@@ -488,9 +490,178 @@ async function runPosDeletedCleanup() {
   }
 }
 
+// ── Shop POS phu: QAShop (do nam) ──
+// Dong bo rieng, tien do luu o PosOrderSyncState key 'pancake:qashop'. Don ghi vao bang Order voi
+// rawData.shopId = QASHOP_PANCAKE_SHOP_ID (orderId "<shopId>_<id>" nen khong de don shop chinh).
+// Khong dung chung co/timer voi shop chinh -> loi/cham ben nay khong anh huong dong bo shop chinh.
+const extraShopRunners = new Map();
+
+function createExtraShopRunner(shop) {
+  const stateKey = `${SYNC_STATE_KEY}:${shop.scope}`;
+  const creds = { apiKey: shop.apiKey, shopId: shop.shopId };
+  const label = `[pos-orders:${shop.scope}]`;
+  const runner = { timer: null, syncRunning: false, backfillRunning: false, cleanupRunning: false, syncCount: 0 };
+
+  const getState = async () => {
+    const state = await getSyncState(stateKey, shop.backfillFrom);
+    // Doi shop do nam (key/shop khac) -> tai lai lich su cho shop moi
+    if (state.shopId !== creds.shopId) {
+      const reset = {
+        shopId: creds.shopId,
+        backfillFrom: shop.backfillFrom,
+        backfillDirection: '',
+        backfillCursor: '',
+        backfillDone: false,
+        backfillDoneAt: null,
+        lastSyncedAt: null,
+        deletedCleanupDone: false
+      };
+      await saveSyncState(reset, stateKey);
+      return { ...state, ...reset };
+    }
+    return state;
+  };
+
+  const upsert = (items, shopId) => upsertPosOrders(items, shopId || creds.shopId);
+
+  async function backfill() {
+    if (runner.backfillRunning) return;
+    runner.backfillRunning = true;
+    const startedAt = Date.now();
+    try {
+      let state = await getState();
+      if (state.backfillDone) return;
+      if (!state.lastSyncedAt) await saveSyncState({ lastSyncedAt: new Date(startedAt) }, stateKey);
+      if (state.backfillDirection !== 'desc') {
+        await saveSyncState({ backfillDirection: 'desc', backfillCursor: addDays(todayVnDateKey(), 1) }, stateKey);
+        state = await getState();
+      }
+      const backfillFrom = state.backfillFrom || shop.backfillFrom;
+      let cursor = state.backfillCursor;
+      let total = 0;
+      console.log(`${label} backfill tu ${addDays(cursor, -1)} lui ve ${backfillFrom}...`);
+      while (cursor > backfillFrom) {
+        const windowStart = [addDays(cursor, -POS_BACKFILL_WINDOW_DAYS), backfillFrom].sort().pop();
+        await fetchPosOrderPages({
+          creds,
+          startDateTime: vnDayStartUnix(windowStart),
+          endDateTime: vnDayStartUnix(cursor) - 1,
+          pageSize: POS_BACKFILL_PAGE_SIZE,
+          concurrency: POS_BACKFILL_CONCURRENCY,
+          onPage: async (items, shopId) => {
+            total += (await upsert(items, shopId)).received;
+          }
+        });
+        cursor = windowStart;
+        await saveSyncState({ backfillCursor: cursor }, stateKey);
+        orderSourceState.posVersion += 1;
+        console.log(`${label} backfill da co don tu ${cursor}: ${total} don`);
+      }
+      await saveSyncState({ backfillDone: true, backfillDoneAt: new Date() }, stateKey);
+      orderSourceState.posVersion += 1;
+      console.log(`${label} backfill xong: ${total} don trong ${Math.round((Date.now() - startedAt) / 1000)}s`);
+    } catch (error) {
+      console.error(`${label} backfill loi (se thu lai lan dong bo sau): ${error.message}`);
+    } finally {
+      runner.backfillRunning = false;
+    }
+  }
+
+  async function syncRecent() {
+    if (runner.syncRunning) return;
+    runner.syncRunning = true;
+    try {
+      const state = await getState();
+      const now = Date.now();
+      const deep = runner.syncCount % POS_DEEP_SYNC_EVERY === 0;
+      runner.syncCount += 1;
+      const overlap = deep ? POS_DEEP_SYNC_LOOKBACK_MS : POS_SYNC_OVERLAP_MS;
+      const since = state.lastSyncedAt ? new Date(state.lastSyncedAt).getTime() - overlap : now - 24 * 3600 * 1000;
+      let received = 0;
+      let changed = 0;
+      const range = { creds, startDateTime: Math.floor(since / 1000), endDateTime: Math.floor(now / 1000), byUpdatedAt: true };
+      const onPage = async (items, shopId) => {
+        const result = await upsert(items, shopId);
+        received += result.received;
+        changed += result.changed;
+      };
+      await fetchPosOrderPages({ ...range, onPage });
+      for (const status of POS_EXCLUDED_STATUSES) {
+        await fetchPosOrderPages({ ...range, status, onPage });
+      }
+      await saveSyncState({ lastSyncedAt: new Date(now) }, stateKey);
+      if (changed) console.log(`${label} dong bo: ${received} don, ${changed} thay doi`);
+    } finally {
+      runner.syncRunning = false;
+    }
+  }
+
+  async function deletedCleanup() {
+    if (runner.cleanupRunning) return;
+    runner.cleanupRunning = true;
+    try {
+      const state = await getState();
+      if (state.deletedCleanupDone) return;
+      let removed = 0;
+      for (const status of POS_EXCLUDED_STATUSES) {
+        await fetchPosOrderPages({
+          creds,
+          startDateTime: vnDayStartUnix(state.backfillFrom || shop.backfillFrom),
+          endDateTime: Math.floor(Date.now() / 1000),
+          status,
+          pageSize: POS_BACKFILL_PAGE_SIZE,
+          concurrency: POS_BACKFILL_CONCURRENCY,
+          onPage: async (items, shopId) => {
+            removed += (await upsert(items, shopId)).changed;
+          }
+        });
+      }
+      await saveSyncState({ deletedCleanupDone: true }, stateKey);
+      if (removed) console.log(`${label} xoa ${removed} don huy/xoa khoi DB`);
+    } catch (error) {
+      console.error(`${label} quet don huy/xoa loi (se thu lai lan dong bo sau): ${error.message}`);
+    } finally {
+      runner.cleanupRunning = false;
+    }
+  }
+
+  runner.tick = async () => {
+    try {
+      const state = await getState();
+      if (!state.backfillDone) backfill();
+      if (!state.deletedCleanupDone) deletedCleanup();
+      await trackJob(`pos-sync:${shop.scope}`, syncRecent);
+    } catch (error) {
+      console.error(`${label} dong bo loi: ${error.message}`);
+    }
+  };
+  return runner;
+}
+
+function startExtraShopSyncs() {
+  if (orderSourceState.source !== 'pos') return;
+  if (!isQaShopConfigured()) return;
+  const shop = getQaShopConfig();
+  if (extraShopRunners.has(shop.scope)) return;
+  const runner = createExtraShopRunner(shop);
+  extraShopRunners.set(shop.scope, runner);
+  console.log(`[pos-orders:${shop.scope}] dong bo shop ${shop.shopId} moi ${Math.round(POS_SYNC_INTERVAL_MS / 1000)}s`);
+  runner.tick();
+  runner.timer = setInterval(runner.tick, POS_SYNC_INTERVAL_MS);
+}
+
+function stopExtraShopSyncs() {
+  for (const runner of extraShopRunners.values()) {
+    if (runner.timer) clearInterval(runner.timer);
+  }
+  extraShopRunners.clear();
+}
+
 // Goi khi khoi dong server (ORDERS_SOURCE=pos)
 async function startPosOrderSync() {
   if (orderSourceState.source !== 'pos' || syncTimer) return;
+  // Shop do nam (neu co cau hinh) chay doc lap, ke ca khi shop chinh chua co key
+  startExtraShopSyncs();
   // Chi kiem tra co key (khong goi mang) de khong chan khoi dong server khi POS cham/loi;
   // loi mang de vong dong bo moi phut tu thu lai.
   const config = await getAppConfig();
@@ -526,6 +697,7 @@ async function startPosOrderSync() {
 function stopPosOrderSync() {
   if (syncTimer) clearInterval(syncTimer);
   syncTimer = null;
+  stopExtraShopSyncs();
 }
 
 async function fetchPosOrdersLive(fromDate, toDate) {
@@ -545,7 +717,8 @@ async function fetchPosOrdersLive(fromDate, toDate) {
 
 // Dem don theo SKU (giong /orders/sku-counts) nhung chi tinh don tao trong khung fromHour:fromMinute..toHour:toMinute moi ngay.
 // Da dong bo POS -> doc MongoDB; chua thi goi thang API POS.
-async function getPosHourlySkuStats({ fromDate, toDate, fromHour = 0, toHour = 23, fromMinute = 0, toMinute = 59 }) {
+async function getPosHourlySkuStats({ fromDate, toDate, fromHour = 0, toHour = 23, fromMinute = 0, toMinute = 59, shopScope }) {
+  const scope = normalizeShopScope(shopScope);
   const startMinute = fromHour * 60 + fromMinute;
   const endMinute = toHour * 60 + toMinute;
   const inMinuteRange = (hour, minute) => {
@@ -559,11 +732,12 @@ async function getPosHourlySkuStats({ fromDate, toDate, fromHour = 0, toHour = 2
   const range = { fromDate, toDate, fromHour, toHour, fromMinute, toMinute };
 
   let rows;
-  if (isPosRangeReady({ fromDate })) {
-    const cacheKey = `hourly-sku:${fromDate}:${toDate}:${startMinute}:${endMinute}:${getOrderDataVersion({ fromDate })}`;
+  // Shop do nam: luon doc DB (goi POS truc tiep ben duoi chi danh cho shop chinh)
+  if (scope !== 'main' || isPosRangeReady({ fromDate })) {
+    const cacheKey = `hourly-sku:${scope}:${fromDate}:${toDate}:${startMinute}:${endMinute}:${getOrderDataVersion({ fromDate })}`;
     const cached = getOrderDerivedCache(cacheKey);
     if (cached) return cached;
-    const docs = await Order.find(buildOrderQuery({ fromDate, toDate })).select('orderId status rawData.status rawData.status_name rawData.items createdAt').lean();
+    const docs = await Order.find(buildOrderQuery({ fromDate, toDate, shopScope: scope })).select('orderId status rawData.status rawData.status_name rawData.items createdAt').lean();
     const { counts, totalOrders } = buildOrderSkuStats(docs.filter(doc => inHourRange(new Date(doc.createdAt))));
     return setOrderDerivedCache(cacheKey, { counts, totalOrders, ...range });
   } else {

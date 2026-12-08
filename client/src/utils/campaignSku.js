@@ -24,8 +24,31 @@ export const getCampaignMultiSkuCodes = (campaignName) => {
 
 const codeKeys = (code) => [`MS${code}`, code];
 
-// Tra ve danh sach key trong `source` khop voi camp: nhieu ma -> moi ma 1 key, 1 ma -> key dau tien khop
-export const findCampaignSkuKeys = (campaignName, hasKey) => {
+// ── Shop do nam (user role qashop): camp chi can CHUA ma la dem don (vd "TEST CC02 13/12") ──
+// Giong utils/productCodeUtils.js phia server (getSkuProductCode / campaignNameContainsCode).
+let containsMatchMode = false;
+export const setCampaignSkuContainsMode = (enabled) => { containsMatchMode = Boolean(enabled); };
+
+// "MSCC02DÃNCỔ" (POS: "MS CC02 Dãn Cổ") -> "CC02", "MSQA01" -> "QA01"
+export const getSkuProductCode = (skuKey) => {
+  const compact = String(skuKey || '').toUpperCase().replace(/\s+/g, '');
+  const body = compact.startsWith('MS') ? compact.slice(2) : compact;
+  const match = body.match(/^[A-Z]+\d+/);
+  return match ? match[0] : '';
+};
+
+export const campaignNameContainsCode = (campaignName, code) => {
+  if (!campaignName || !code) return false;
+  return new RegExp(`(?:^|[^A-Z0-9]|MS)${code}(?![0-9])`).test(String(campaignName).toUpperCase());
+};
+
+// Tra ve danh sach key trong `source` khop voi camp: nhieu ma -> moi ma 1 key, 1 ma -> key dau tien khop.
+// source (object theo SKU) can cho che do "chua ma" (phai duyet tat ca SKU).
+export const findCampaignSkuKeys = (campaignName, hasKey, source = null) => {
+  if (containsMatchMode && source) {
+    return Object.keys(source)
+      .filter(key => hasKey(key) && campaignNameContainsCode(campaignName, getSkuProductCode(key)));
+  }
   const multiCodes = getCampaignMultiSkuCodes(campaignName);
   if (multiCodes.length) {
     return multiCodes
@@ -38,6 +61,6 @@ export const findCampaignSkuKeys = (campaignName, hasKey) => {
 
 export const getCampaignOrderCount = (campaignName, skuCounts) => {
   if (!campaignName || !skuCounts) return 0;
-  return findCampaignSkuKeys(campaignName, key => Number(skuCounts[key] || 0) > 0)
+  return findCampaignSkuKeys(campaignName, key => Number(skuCounts[key] || 0) > 0, skuCounts)
     .reduce((sum, key) => sum + Number(skuCounts[key] || 0), 0);
 };

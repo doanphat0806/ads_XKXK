@@ -30,7 +30,10 @@ export default function Sidebar() {
   const isFacebook = provider === 'facebook';
   const showAdMenu = !isOder && !isKho;
   const showOrders = provider !== 'shopee';
-  const showInventory = provider !== 'shopee' && !isOder;
+  // Tinh nang tat theo he thong (server DISABLED_FEATURES); thieu co = bat
+  const hasPurchaseOrders = currentUser?.features?.purchaseOrders !== false;
+  const hasSaleListing = currentUser?.features?.saleListing !== false;
+  const showInventory = provider !== 'shopee' && !isOder && currentUser?.features?.inventory !== false;
   const isAdmin = currentUser?.username === 'admin';
   const dataPaths = ['/data-purchase-orders', '/inventory', '/orders', '/google-sheets'];
   const dataRouteActive = dataPaths.some(path => location.pathname === path);
@@ -108,21 +111,29 @@ export default function Sidebar() {
 
       {showOrders && (
         <>
-          <NavLink to="/purchase-orders" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Dat Hang">
-            <span className="icon"><ShoppingCart size={16} strokeWidth={2} /></span><span>Đặt Hàng</span>
-          </NavLink>
+          {hasPurchaseOrders && (
+            <NavLink to="/purchase-orders" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Dat Hang">
+              <span className="icon"><ShoppingCart size={16} strokeWidth={2} /></span><span>Đặt Hàng</span>
+            </NavLink>
+          )}
           <NavLink to="/deal-stop-orders" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Dong Deal Dung Order">
             <span className="icon"><ShoppingCart size={16} strokeWidth={2} /></span><span>Đóng Deal Dừng Order</span>
           </NavLink>
-          <NavLink to="/oder-dashboard" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Dashboard Dat Hang">
-            <span className="icon"><BarChart3 size={16} strokeWidth={2} /></span><span>Dashboard Đặt Hàng</span>
-          </NavLink>
-          <NavLink to="/listing-performance" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Hieu qua Listing">
-            <span className="icon"><Users size={16} strokeWidth={2} /></span><span>Hiệu quả Listing</span>
-          </NavLink>
-          <NavLink to="/sale-stats" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Hieu qua Sale">
-            <span className="icon"><UserCog size={16} strokeWidth={2} /></span><span>Hiệu quả Sale</span>
-          </NavLink>
+          {hasPurchaseOrders && (
+            <NavLink to="/oder-dashboard" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Dashboard Dat Hang">
+              <span className="icon"><BarChart3 size={16} strokeWidth={2} /></span><span>Dashboard Đặt Hàng</span>
+            </NavLink>
+          )}
+          {hasSaleListing && (
+            <>
+              <NavLink to="/listing-performance" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Hieu qua Listing">
+                <span className="icon"><Users size={16} strokeWidth={2} /></span><span>Hiệu quả Listing</span>
+              </NavLink>
+              <NavLink to="/sale-stats" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Hieu qua Sale">
+                <span className="icon"><UserCog size={16} strokeWidth={2} /></span><span>Hiệu quả Sale</span>
+              </NavLink>
+            </>
+          )}
           {isFacebook && (
             <NavLink to="/return-summary" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Tong hoan">
               <span className="icon"><RotateCcw size={16} strokeWidth={2} /></span><span>Tổng hoàn</span>
@@ -161,7 +172,7 @@ export default function Sidebar() {
 
           {dataOpen && (
             <div className="nav-subitems">
-              {showOrders && (
+              {showOrders && hasPurchaseOrders && (
                 <NavLink to="/data-purchase-orders" className={({ isActive }) => `nav-item nav-subitem ${isActive ? 'active' : ''}`} title="DATA Dat Hang">
                   <span className="icon"><FileSpreadsheet size={16} strokeWidth={2} /></span><span>DATA ĐẶT HÀNG</span>
                 </NavLink>

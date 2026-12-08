@@ -1,5 +1,6 @@
 const { parseBoundedInt } = require('../utils/number');
 const { orderSourceState } = require('./orderSourceState');
+const { getShopOrderFilter } = require('./posShopService');
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const orderStatsCache = new Map();
@@ -10,10 +11,13 @@ const RETURN_SUMMARY_BUCKETS = [
   { key: 'od', label: 'Order' }
 ];
 
-function buildOrderQuery({ fromDate, toDate } = {}) {
+// shopScope: 'main' (mac dinh) | 'qashop' - xem posShopService. Mac dinh 'main' nen cho nao chua truyen
+// scope van KHONG lan don shop do nam vao he thong chinh.
+function buildOrderQuery({ fromDate, toDate, shopScope } = {}) {
   const query = {
     status: { $nin: ['5', 'cancelled', 'deleted'] },
-    'rawData.is_deleted': { $ne: true }
+    'rawData.is_deleted': { $ne: true },
+    ...getShopOrderFilter(shopScope)
   };
   // Nguon POS: chi doc don do dong bo POS ghi (bo du lieu cu tu webhook ghi payload tho vao bang Order)
   if (orderSourceState.source === 'pos') query['rawData.source'] = 'pancake_pos';
@@ -397,8 +401,8 @@ function buildOrderTableStats(orders = []) {
 // Chi cac truong buildOrderSkuStats doc: ~1/4 dung luong so voi ca rawData (lich su ~117k don: 103MB -> 26MB)
 const ORDER_SKU_STATS_FIELDS = 'orderId status rawData.status rawData.status_name rawData.tags rawData.sheetColumns.col13 rawData.items rawData.line_items rawData.products rawData.details';
 
-function getOrderStatsCacheKey({ fromDate, toDate } = {}) {
-  return `${fromDate || ''}:${toDate || ''}:${getOrderDataVersion({ fromDate })}`;
+function getOrderStatsCacheKey({ fromDate, toDate, shopScope = 'main' } = {}) {
+  return `${shopScope}:${fromDate || ''}:${toDate || ''}:${getOrderDataVersion({ fromDate })}`;
 }
 
 const EXCLUDE_SKU_STATUSES = new Set(['mới', 'moi', 'new']);

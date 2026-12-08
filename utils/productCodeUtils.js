@@ -60,9 +60,47 @@ function getCampaignMultiSkuCodes(campaignName) {
   return codes.length >= 2 ? codes : [];
 }
 
+// ── Ghep kieu "ten camp CHUA ma" (shop do nam QAShop) ──
+// Ma SP lay tu khoa SKU trong don: bo "MS" dau, lay cum chu+so dau tien.
+// "MSCC02DÃNCỔ" (POS: "MS CC02 Dãn Cổ") -> "CC02", "MSQA01" -> "QA01". Khong co dang chu+so -> ''.
+function getSkuProductCode(skuKey) {
+  const compact = String(skuKey || '').toUpperCase().replace(/\s+/g, '');
+  const body = compact.startsWith('MS') ? compact.slice(2) : compact;
+  const match = body.match(/^[A-Z]+\d+/);
+  return match ? match[0] : '';
+}
+
+// Ten camp co chua ma (dung rieng, hoac dinh "MS" phia truoc): "TEST CC02 13/12", "MSCC02", "CC02-NAM" -> co.
+// Khong khop khi dinh chu/so khac: "XCC02", "CC021" -> khong (tranh QA01 an vao QA010).
+function campaignNameContainsCode(campaignName, code) {
+  if (!campaignName || !code) return false;
+  const name = String(campaignName).toUpperCase();
+  return new RegExp(`(?:^|[^A-Z0-9]|MS)${code}(?![0-9])`).test(name);
+}
+
+// Danh dau bang dem don (counts theo SKU) la cua shop ghep kieu "chua ma"
+const SKU_MATCH_CONTAINS = Symbol('skuMatchContains');
+function markContainsSkuMatch(skuCounts) {
+  if (skuCounts && typeof skuCounts === 'object') {
+    Object.defineProperty(skuCounts, SKU_MATCH_CONTAINS, { value: true });
+  }
+  return skuCounts;
+}
+
+// Cong don moi SKU co ma SP nam trong ten camp (1 camp nhieu ma -> cong tat ca)
+function getCampaignOrderCountContains(campaignName, skuCounts = {}) {
+  let total = 0;
+  for (const [skuKey, count] of Object.entries(skuCounts || {})) {
+    const value = Number(count || 0);
+    if (value > 0 && campaignNameContainsCode(campaignName, getSkuProductCode(skuKey))) total += value;
+  }
+  return total;
+}
+
 // So don cua camp: camp nhieu ma -> cong don cua tat ca cac ma
 function getCampaignOrderCount(campaignName, skuCounts = {}) {
   if (!campaignName || !skuCounts) return 0;
+  if (skuCounts[SKU_MATCH_CONTAINS]) return getCampaignOrderCountContains(campaignName, skuCounts);
   const countOf = key => Number(skuCounts[key] || 0);
   const multiCodes = getCampaignMultiSkuCodes(campaignName);
   if (multiCodes.length) {
@@ -83,5 +121,9 @@ module.exports = {
   extractInventoryProductCode,
   getCampaignSkuCandidates,
   getCampaignMultiSkuCodes,
-  getCampaignOrderCount
+  getCampaignOrderCount,
+  getSkuProductCode,
+  campaignNameContainsCode,
+  markContainsSkuMatch,
+  getCampaignOrderCountContains
 };

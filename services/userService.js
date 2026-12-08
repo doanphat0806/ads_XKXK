@@ -1,7 +1,8 @@
 'use strict';
 
 const User = require('../models/User');
-const { hashPassword, normalizeUsername, normalizeProvider } = require('../utils/authUtils');
+const { hashPassword, normalizeUsername } = require('../utils/authUtils');
+const { normalizeUserRole } = require('./posShopService');
 const { parseBoundedInt } = require('../utils/number');
 
 const FALLBACK_LOGIN_USERS = [
@@ -12,7 +13,9 @@ const FALLBACK_LOGIN_USERS = [
   { username: 'user3', password: process.env.USER3_PASSWORD || 'admin', displayName: 'User 3', provider: 'facebook' },
   { username: 'user4', password: process.env.USER4_PASSWORD || 'admin', displayName: 'User 4', provider: 'facebook' },
   { username: 'oder', password: process.env.USER_ODER_PASSWORD || 'oder', displayName: 'Order Staff', provider: 'oder' },
-  { username: 'kho', password: process.env.USER_KHO_PASSWORD || 'kho', displayName: 'Kho Staff', provider: 'kho' }
+  { username: 'kho', password: process.env.USER_KHO_PASSWORD || 'kho', displayName: 'Kho Staff', provider: 'kho' },
+  // Shop do nam: QC Facebook + don tu POS rieng (QASHOP_PANCAKE_*), khong co dat hang/kho
+  { username: 'qashop', password: process.env.USER_QASHOP_PASSWORD || 'qashop', displayName: 'QAShop', provider: 'qashop' }
 ];
 
 const DEFAULT_LOGIN_USERS = (() => {
@@ -50,7 +53,7 @@ async function ensureDefaultUsers() {
           username,
           displayName: item.displayName || username,
           passwordHash: hashPassword(item.password),
-          provider: normalizeProvider(item.provider),
+          provider: normalizeUserRole(item.provider),
           active: true,
           updatedAt: new Date()
         },

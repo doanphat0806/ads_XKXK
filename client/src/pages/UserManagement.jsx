@@ -14,7 +14,8 @@ const providerLabels = {
   facebook: 'Facebook',
   shopee: 'Shopee',
   oder: 'Oder',
-  kho: 'Kho'
+  kho: 'Kho',
+  qashop: 'QAShop (do nam)'
 };
 
 const usernamePattern = /^[a-z0-9._-]+$/;
@@ -254,6 +255,7 @@ export default function UserManagement() {
                     <option value="shopee">Shopee</option>
                     <option value="oder">Oder</option>
                     <option value="kho">Kho</option>
+                    <option value="qashop">QAShop (do nam - POS rieng)</option>
                   </select>
                   {editingUser?.username === 'admin' && (
                     <div className="inline-note">Tai khoan admin mac dinh khong duoc doi provider.</div>

@@ -49,6 +49,10 @@ function AppContent() {
   const isKho = provider === 'kho';
   const isFacebook = provider === 'facebook';
   const isAdmin = currentUser?.username === 'admin';
+  // Tinh nang tat theo he thong (server DISABLED_FEATURES); thieu co = bat
+  const hasPurchaseOrders = currentUser?.features?.purchaseOrders !== false;
+  const hasInventory = currentUser?.features?.inventory !== false;
+  const hasSaleListing = currentUser?.features?.saleListing !== false;
   const location = useLocation();
 
   React.useEffect(() => {
@@ -148,20 +152,20 @@ function AppContent() {
               ) : (
                 <>
                   <Route path="/" element={<Dashboard />} />
-                  <Route path="/oder-dashboard" element={<OderDashboard />} />
-                  <Route path="/listing-performance" element={<ListingPerformance />} />
-                  <Route path="/sale-stats" element={<SaleStats />} />
+                  {hasPurchaseOrders && <Route path="/oder-dashboard" element={<OderDashboard />} />}
+                  {hasSaleListing && <Route path="/listing-performance" element={<ListingPerformance />} />}
+                  {hasSaleListing && <Route path="/sale-stats" element={<SaleStats />} />}
                   <Route path="/return-summary" element={isFacebook ? <ReturnSummary /> : <Navigate to="/" replace />} />
                   <Route path="/accounts" element={<Navigate to="/campaigns?tab=accounts" replace />} />
                   <Route path="/campaigns" element={<Campaigns />} />
                   <Route path="/clone-campaigns" element={<CloneCampaigns />} />
                   <Route path="/ai-insights" element={isFacebook ? <FacebookAiInsights /> : <Navigate to="/" replace />} />
                   <Route path="/orders" element={<Orders />} />
-                  <Route path="/purchase-orders" element={<PurchaseOrders />} />
+                  {hasPurchaseOrders && <Route path="/purchase-orders" element={<PurchaseOrders />} />}
                   <Route path="/deal-stop-orders" element={<DealStopOrders />} />
-                  <Route path="/data-purchase-orders" element={<DataPurchaseOrders />} />
-                  <Route path="/inventory" element={<Inventory />} />
-                  <Route path="/inventory-summary" element={<InventorySummary />} />
+                  {hasPurchaseOrders && <Route path="/data-purchase-orders" element={<DataPurchaseOrders />} />}
+                  {hasInventory && <Route path="/inventory" element={<Inventory />} />}
+                  {hasInventory && <Route path="/inventory-summary" element={<InventorySummary />} />}
                   <Route path="/shopee-social" element={<ShopeeSocial />} />
                   <Route path="/google-sheets" element={<GoogleSheets />} />
                   <Route path="/creater-page" element={<CreaterPage />} />

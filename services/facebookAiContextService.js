@@ -1,6 +1,8 @@
 'use strict';
 
 const Account = require('../models/Account');
+const { isFeatureEnabled } = require('../utils/features');
+const { getShopScopeFromReq } = require('./posShopService');
 const Campaign = require('../models/Campaign');
 const FacebookPost = require('../models/FacebookPost');
 const Order = require('../models/Order');
@@ -77,8 +79,8 @@ async function buildInventoryPendingOrderCounts() {
   return byCode;
 }
 
-async function buildOrderContext({ from, to }) {
-  const orderRows = await Order.find(buildOrderQuery({ fromDate: from, toDate: to }))
+async function buildOrderContext({ from, to, shopScope }) {
+  const orderRows = await Order.find(buildOrderQuery({ fromDate: from, toDate: to, shopScope }))
     .select('orderId status rawData createdAt')
     .limit(200000)
     .lean();
@@ -156,7 +158,8 @@ async function buildInventoryContext({ req, demandByProductCode }) {
   }
 
   let sheetConnected = false;
-  try {
+  // Ban khong co kho (DISABLED_FEATURES=inventory): khong doc sheet kho (ID mac dinh la sheet cua shop khac)
+  if (isFeatureEnabled('inventory', req?.currentUser)) try {
     const inventoryOwnerId = await getInventoryOwnerUserId(req, User);
     const accessToken = await getGoogleAccessTokenForUser(inventoryOwnerId, requireGoogleOAuthConfig(req));
     const [rows, pendingByCode] = await Promise.all([
@@ -293,8 +296,9 @@ async function buildFacebookContext({ req, from, to }) {
         .select('pageName message createdTime likes comments shares permalink')
         .lean()
       : [],
-    buildOrderContext({ from, to }),
-    buildPurchaseOrderContext({ from, to })
+    buildOrderContext({ from, to, shopScope: getShopScopeFromReq(req) }),
+    // Tai khoan khong co dat hang (shop do nam): khong dua so lieu dat hang cua shop chinh cho AI
+    isFeatureEnabled('purchase-orders', req?.currentUser) ? buildPurchaseOrderContext({ from, to }) : null
   ]);
 
   const inventory = await buildInventoryContext({ req, demandByProductCode: orderResult.demandByProductCode });

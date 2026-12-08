@@ -9,6 +9,7 @@ const { createLegacyRuntime } = require('./services/legacyRuntimeService');
 const { startPosOrderSync, stopPosOrderSync } = require('./services/posOrderService');
 const { startShopeeAdSpendLedger, stopShopeeAdSpendLedger } = require('./services/shopeeAdSpendLedgerService');
 const { startPerfMonitor, requestTimingMiddleware } = require('./utils/perfMonitor');
+const { disabledFeatureGuard } = require('./utils/features');
 
 const app = express();
 const publicDir = path.join(__dirname, 'client', 'dist');
@@ -31,6 +32,8 @@ app.use(express.static(publicDir, {
   }
 }));
 
+// Chan API cua tinh nang tat bang DISABLED_FEATURES (truoc moi route)
+app.use(disabledFeatureGuard);
 registerFacebookLoginRoutes(app);
 const legacyRuntime = createLegacyRuntime(app);
 

@@ -80,7 +80,7 @@ function createLegacyRuntime(app) {
   const ShopeeAffCommissionReceipt = require('../models/ShopeeAffCommissionReceipt');
   const ShopeeSocialSetting = require('../models/ShopeeSocialSetting');
   const { recordCampaignSnapshot, ensureCampaignSnapshotIndexes } = require('./campaignSnapshotService');
-  const { normalizeInventoryProductCode, extractInventoryProductCode, getCampaignSkuCandidates, getCampaignOrderCount } = require('../utils/productCodeUtils');
+  const { normalizeInventoryProductCode, extractInventoryProductCode, getCampaignSkuCandidates, getCampaignOrderCount, markContainsSkuMatch } = require('../utils/productCodeUtils');
 
   // Campaigns in this system are created with SubID2 embedded in the campaign name
   // (name = `{sub_id2}{18-char suffix}`) — used to attribute Shopee ad spend back to a
@@ -89,6 +89,7 @@ function createLegacyRuntime(app) {
     const n = String(name || '').trim();
     return n.length <= 18 ? n : n.slice(0, n.length - 18);
   }
+  const { getShopScopeForUser } = require('./posShopService');
   const {
     buildOrderQuery,
     buildPendingInventoryOrderQuery,
@@ -242,7 +243,10 @@ function createLegacyRuntime(app) {
     return SHOPEE_AD_ACCOUNT_NAME_PATTERN.test(String(name || '').trim());
   }
   
-  function getAccountProviderNameError(provider, name) {
+  // user: nguoi thao tac. Role qashop (shop do nam) duoc them moi tai khoan, khong ap gioi han ten
+  // XK../Ahihi cua role facebook/shopee.
+  function getAccountProviderNameError(provider, name, user = null) {
+    if (getShopScopeForUser(user) === 'qashop') return '';
     if (provider === 'shopee' && !isShopeeAdAccountName(name)) {
       return 'Tai khoan Shopee chi cho phep ten bat dau bang XK lien sau la so (vi du: XK11) hoac Ahihi.';
     }
@@ -1406,19 +1410,42 @@ function createLegacyRuntime(app) {
   const AUTO_SKU_COUNTS_TTL_MS = 10 * 1000;
   const autoSkuCountsCache = new Map();
 
-  function loadTodayOrderSkuCounts(today) {
-    const cached = autoSkuCountsCache.get(today);
+  // Moi shop POS 1 tap don rieng (shop chinh / shop do nam): CPO cua TKQC chi dem don cua shop chu TKQC.
+  function loadTodayOrderSkuCounts(today, shopScope = 'main') {
+    const cacheKey = `${shopScope}:${today}`;
+    const cached = autoSkuCountsCache.get(cacheKey);
     if (cached && Date.now() - cached.at < AUTO_SKU_COUNTS_TTL_MS) return cached.promise;
-    const promise = Order.find(buildOrderQuery({ fromDate: today, toDate: today }))
+    const promise = Order.find(buildOrderQuery({ fromDate: today, toDate: today, shopScope }))
       .select(ORDER_SKU_STATS_FIELDS)
       .lean()
-      .then(orders => buildOrderSkuStats(orders).counts || {});
-    autoSkuCountsCache.clear();
-    autoSkuCountsCache.set(today, { at: Date.now(), promise });
+      .then(orders => {
+        const counts = buildOrderSkuStats(orders).counts || {};
+        // Shop do nam: camp chi can CHUA ma (vd "TEST CC02") la dem don -> getCampaignOrderCount doc dau nay
+        return shopScope === 'qashop' ? markContainsSkuMatch(counts) : counts;
+      });
+    // Bo ngay cu (giu cac shop cua hom nay)
+    for (const key of autoSkuCountsCache.keys()) {
+      if (!key.endsWith(`:${today}`)) autoSkuCountsCache.delete(key);
+    }
+    autoSkuCountsCache.set(cacheKey, { at: Date.now(), promise });
     promise.catch(() => {
-      if (autoSkuCountsCache.get(today)?.promise === promise) autoSkuCountsCache.delete(today);
+      if (autoSkuCountsCache.get(cacheKey)?.promise === promise) autoSkuCountsCache.delete(cacheKey);
     });
     return promise;
+  }
+
+  // Shop POS cua chu TKQC (role qashop -> shop do nam). Nho 60s: auto chay 1-2 phut/lan moi TKQC.
+  const ACCOUNT_OWNER_SCOPE_TTL_MS = 60 * 1000;
+  const accountOwnerScopeCache = new Map();
+  async function getShopScopeForOwner(ownerUserId) {
+    if (!ownerUserId) return 'main';
+    const key = String(ownerUserId);
+    const cached = accountOwnerScopeCache.get(key);
+    if (cached && Date.now() - cached.at < ACCOUNT_OWNER_SCOPE_TTL_MS) return cached.scope;
+    const owner = await User.findById(ownerUserId).select('provider').lean();
+    const scope = getShopScopeForUser(owner);
+    accountOwnerScopeCache.set(key, { scope, at: Date.now() });
+    return scope;
   }
 
   async function getTodayOrderSkuCountsForAuto(account, dateKey = todayStr()) {
@@ -1426,7 +1453,7 @@ function createLegacyRuntime(app) {
 
     try {
       const today = normalizeCampaignDate(dateKey);
-      return await loadTodayOrderSkuCounts(today);
+      return await loadTodayOrderSkuCounts(today, await getShopScopeForOwner(account.ownerUserId));
     } catch (error) {
       await addLog(
         account._id,
@@ -3960,6 +3987,8 @@ function createLegacyRuntime(app) {
   }
   
   app.use('/api', authenticateApiRequest);
+  // Tinh nang tat theo user (role qashop: khong co dat hang/kho/sale-listing) - can req.currentUser nen dat sau xac thuc
+  app.use('/api', require('../utils/features').userFeatureGuard);
 
   // PHAI dat SAU app.use('/api', authenticateApiRequest). Truoc day route nay
   // duoc dang ky TRUOC middleware xac thuc, ma Express khop route theo thu tu

@@ -29,8 +29,9 @@ const {
   getPurchaseOrderReadCache,
   setPurchaseOrderReadCache
 } = require('../utils/cacheManager');
-const { extractInventoryProductCode, getCampaignSkuCandidates } = require('../utils/productCodeUtils');
+const { extractInventoryProductCode, getCampaignSkuCandidates, getSkuProductCode, campaignNameContainsCode } = require('../utils/productCodeUtils');
 const { getVnDateKeyFromDateValue, dateKeyFromVnOffset } = require('../utils/timeUtils');
+const { isFeatureEnabled } = require('../utils/features');
 
 const DEAL_STOP_RETURN_DAYS_DEFAULT = 45;
 const DEAL_STOP_RETURN_DAYS_MAX = 3650;
@@ -127,7 +128,35 @@ function buildCampaignSpendBySku(campaignRows = []) {
   return spendBySku;
 }
 
-function buildSkuCpoByCode(codes = [], skuCounts = {}, campaignRows = []) {
+// Shop do nam (QAShop): don theo ma SP cua SKU ("MSCC02DÃNCỔ" -> CC02), chi phi = moi camp/ad co ten CHUA ma
+function buildSkuCpoByCodeContains(codes = [], skuCounts = {}, campaignRows = []) {
+  const ordersByCode = {};
+  for (const [skuKey, count] of Object.entries(skuCounts || {})) {
+    const code = getSkuProductCode(skuKey);
+    if (code) ordersByCode[code] = Number(ordersByCode[code] || 0) + Number(count || 0);
+  }
+  const result = {};
+  codes.forEach(code => {
+    const normalizedCode = normalizeDealStopCode(code);
+    if (!normalizedCode) return;
+    const orderCount = Number(ordersByCode[normalizedCode] || 0);
+    const amount = campaignRows.reduce((sum, row) => (
+      campaignNameContainsCode(row.adName, normalizedCode) ? sum + Number(row.amount || 0) : sum
+    ), 0);
+    result[normalizedCode] = {
+      code: normalizedCode,
+      orderCount,
+      amount,
+      campaignAmount: amount,
+      hasCampaign: amount > 0,
+      cpo: orderCount > 0 ? amount / orderCount : 0
+    };
+  });
+  return result;
+}
+
+function buildSkuCpoByCode(codes = [], skuCounts = {}, campaignRows = [], { matchContains = false } = {}) {
+  if (matchContains) return buildSkuCpoByCodeContains(codes, skuCounts, campaignRows);
   const spendBySku = buildCampaignSpendBySku(campaignRows);
   const result = {};
 
@@ -165,6 +194,8 @@ function buildSkuCpoByCode(codes = [], skuCounts = {}, campaignRows = []) {
 }
 
 async function buildPurchasePlacedQtyByCode() {
+  // Ban khong co dat hang: cot SL da dat = 0
+  if (!isFeatureEnabled('purchase-orders')) return {};
   const dataPurchaseSheetId = process.env.DATA_PURCHASE_ORDERS_SHEET_ID || '1Btx1zA2X19t0Ta7hZzTfBu8PJypMf8Extoe4s9qk7MM';
   const dataPurchaseSheetName = process.env.DATA_PURCHASE_ORDERS_SHEET_NAME || 'Data';
 
@@ -243,7 +274,8 @@ function getPurchasePlacedQtyByCodeCached() {
   return purchasePlacedQtyInFlight;
 }
 
-function buildDealStopRows(orderRows = [], campaignRows = []) {
+// options.matchContains: shop do nam - ghep camp theo "ten chua ma" (xem buildSkuCpoByCodeContains)
+function buildDealStopRows(orderRows = [], campaignRows = [], options = {}) {
   const rowsByCode = {};
 
   const getOrderSortKey = (order = {}) => ({
@@ -385,7 +417,7 @@ function buildDealStopRows(orderRows = [], campaignRows = []) {
   });
 
   const skuStats = buildOrderSkuStats(orderRows);
-  const cpoByCode = buildSkuCpoByCode(Object.keys(rowsByCode), skuStats.counts || {}, campaignRows);
+  const cpoByCode = buildSkuCpoByCode(Object.keys(rowsByCode), skuStats.counts || {}, campaignRows, options);
 
   return Object.values(rowsByCode)
     .filter(row => row._hasAllowedTag === true)
@@ -428,21 +460,38 @@ function buildDealStopRows(orderRows = [], campaignRows = []) {
 // - dealStopRowsInFlight: nhieu tab/nguoi cung luc chi tinh MOT lan cho cung khoa
 // - dealStopLatestRows: ban gan nhat theo khoang ngay (khong theo version) -> het han thi tra ban cu
 //   ngay va tinh lai ngam (stale-while-revalidate)
+// Khoa in-flight theo KHOANG NGAY + TKQC (KHONG theo version don): truoc day khoa co version -> POS doi
+// version moi phut, sau restart chua co ban cu -> moi request lai mo MOT lan tinh moi (~117k don),
+// cac lan tinh tranh nhau, khong lan nao xong (log: 5-6 request deal-stop-rows 100-160s).
+// Nay: moi khoa chi 1 lan tinh tai 1 thoi diem; request sau cho lan dang chay hoac nhan ban cu.
 const dealStopRowsInFlight = new Map();
 const dealStopLatestRows = new Map();
+// Tai don dung chung moi user (don khong chia theo user, chi chi phi QC khac) -> 1 lan tai / khoang ngay
+const dealStopOrderRowsInFlight = new Map();
 
-function computeDealStopRowsOnce({ rowsCacheKey, campaignCacheKey, orderVersion, fromDate, toDate, accountIds, campaignMatch }) {
-  const pending = dealStopRowsInFlight.get(rowsCacheKey);
+function loadDealStopOrderRows(fromDate, toDate, shopScope = 'main') {
+  const key = `${shopScope}:${fromDate}:${toDate}`;
+  const pending = dealStopOrderRowsInFlight.get(key);
+  if (pending) return pending;
+  const job = Order.find(buildOrderQuery({ fromDate, toDate, shopScope }))
+    // Chi truong buildDealStopRows doc (khong lay ca rawData): lich su nhe ~4 lan
+    .select(`${ORDER_SKU_STATS_FIELDS} createdAt rawData.rowNumber rawData.tags rawData.sheetColumns.col13`)
+    .limit(200000)
+    .lean()
+    .finally(() => dealStopOrderRowsInFlight.delete(key));
+  dealStopOrderRowsInFlight.set(key, job);
+  return job;
+}
+
+function computeDealStopRowsOnce({ rowsCacheKey, campaignCacheKey, orderVersion, fromDate, toDate, accountIds, campaignMatch, shopScope }) {
+  const pending = dealStopRowsInFlight.get(campaignCacheKey);
   if (pending) return pending;
 
   const job = (async () => {
+    const startedAt = Date.now();
     const cachedCampaignRows = getDealStopCampaignCache(campaignCacheKey);
     const [orderRows, campaignRows] = await Promise.all([
-      Order.find(buildOrderQuery({ fromDate, toDate }))
-        // Chi truong buildDealStopRows doc (khong lay ca rawData): lich su nhe ~4 lan
-        .select(`${ORDER_SKU_STATS_FIELDS} createdAt rawData.rowNumber rawData.tags rawData.sheetColumns.col13`)
-        .limit(200000)
-        .lean(),
+      loadDealStopOrderRows(fromDate, toDate, shopScope),
       cachedCampaignRows || (accountIds.length ? Campaign.aggregate([
         {
           $match: campaignMatch
@@ -457,15 +506,17 @@ function computeDealStopRowsOnce({ rowsCacheKey, campaignCacheKey, orderVersion,
         { $project: { _id: 0, adName: 1, amount: 1 } }
       ]).allowDiskUse(true).then(rows => setDealStopCampaignCache(campaignCacheKey, rows)) : Promise.resolve(setDealStopCampaignCache(campaignCacheKey, [])))
     ]);
+    const loadedAt = Date.now();
 
-    const rows = setOrderDerivedCache(rowsCacheKey, buildDealStopRows(orderRows, campaignRows));
+    const rows = setOrderDerivedCache(rowsCacheKey, buildDealStopRows(orderRows, campaignRows, { matchContains: shopScope === 'qashop' }));
     dealStopLatestRows.delete(campaignCacheKey);
     dealStopLatestRows.set(campaignCacheKey, { orderVersion, rows });
     if (dealStopLatestRows.size > 20) dealStopLatestRows.delete(dealStopLatestRows.keys().next().value);
+    console.log(`[deal-stop] tinh xong ${orderRows.length} don trong ${Date.now() - startedAt}ms (tai du lieu ${loadedAt - startedAt}ms, tinh ${Date.now() - loadedAt}ms)`);
     return rows;
-  })().finally(() => dealStopRowsInFlight.delete(rowsCacheKey));
+  })().finally(() => dealStopRowsInFlight.delete(campaignCacheKey));
 
-  dealStopRowsInFlight.set(rowsCacheKey, job);
+  dealStopRowsInFlight.set(campaignCacheKey, job);
   return job;
 }
 
@@ -474,7 +525,7 @@ function computeDealStopRowsOnce({ rowsCacheKey, campaignCacheKey, orderVersion,
  * Co ban cu thi tra ngay va tinh lai ngam; SL da dat (don nhap hang) luon tinh moi.
  * @param {{ fromDate: string, toDate: string, accountIds: Array }} input
  */
-async function getDealStopRows({ fromDate, toDate, accountIds = [], returnDays = DEAL_STOP_RETURN_DAYS_DEFAULT }) {
+async function getDealStopRows({ fromDate, toDate, accountIds = [], returnDays = DEAL_STOP_RETURN_DAYS_DEFAULT, shopScope = 'main' }) {
   const campaignMatch = {
     accountId: { $in: accountIds }
   };
@@ -484,11 +535,12 @@ async function getDealStopRows({ fromDate, toDate, accountIds = [], returnDays =
     if (toDate) campaignMatch.date.$lte = toDate;
   }
 
-  const dealStopCampaignCacheKey = `deal-stop-campaign:${fromDate}:${toDate}:${accountIds.map(String).sort().join(',')}`;
+  const dealStopCampaignCacheKey = `deal-stop-campaign:${shopScope}:${fromDate}:${toDate}:${accountIds.map(String).sort().join(',')}`;
   // Dong deal tu don + chi phi QC: nho theo khoang ngay + version don; SL da dat (don dat hang) van tinh moi moi lan
   const orderVersion = getOrderDataVersion();
   const dealStopRowsCacheKey = `deal-stop-rows:${dealStopCampaignCacheKey}:${orderVersion}`;
-  const purchasePlacedQtyPromise = getPurchasePlacedQtyByCodeCached();
+  // SL da dat lay tu don nhap hang cua shop chinh -> shop do nam (khong co dat hang) = 0
+  const purchasePlacedQtyPromise = shopScope === 'main' ? getPurchasePlacedQtyByCodeCached() : Promise.resolve({});
 
   let dealStopRows = getOrderDerivedCache(dealStopRowsCacheKey);
   if (!dealStopRows) {
@@ -499,7 +551,8 @@ async function getDealStopRows({ fromDate, toDate, accountIds = [], returnDays =
       fromDate,
       toDate,
       accountIds,
-      campaignMatch
+      campaignMatch,
+      shopScope
     });
     const stale = dealStopLatestRows.get(dealStopCampaignCacheKey);
     if (stale) {

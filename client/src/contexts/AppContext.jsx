@@ -3,8 +3,16 @@ import { api, cachedApi, clearResponseCache, readResponseCache, todayString } fr
 import { setGeminiKeyStatus } from '../lib/gemini';
 import { notify } from '../lib/notify';
 import { useVisibleInterval } from '../hooks/useVisibleInterval';
+import { setCampaignSkuContainsMode } from '../utils/campaignSku';
 
 const AppContext = createContext();
+
+// Role qashop (shop do nam, POS rieng) dung giao dien QC Facebook y nhu role facebook;
+// khac biet (don hang theo shop, an dat hang/kho/sale/listing) do server + currentUser.features quyet dinh.
+function toAppProvider(value) {
+  const role = String(value || 'facebook');
+  return role === 'qashop' ? 'facebook' : role;
+}
 
 export const useAppContext = () => useContext(AppContext);
 
@@ -16,7 +24,7 @@ const REFRESH_ALL_BATCH_SIZE = {
 
 export const AppProvider = ({ children }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem('adsctrl-token')));
-  const [provider, setProvider] = useState(() => localStorage.getItem('adsctrl-provider') || 'facebook');
+  const [provider, setProvider] = useState(() => toAppProvider(localStorage.getItem('adsctrl-provider')));
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('adsctrl-user') || 'null') || null;
@@ -24,6 +32,9 @@ export const AppProvider = ({ children }) => {
       return null;
     }
   });
+  // Shop do nam (qashop): camp chi can CHUA ma SP (vd "TEST CC02 13/12") la dem don.
+  // Dat ngay khi render (khong doi effect) de lan render dau da dem dung.
+  setCampaignSkuContainsMode(String(currentUser?.provider || '').toLowerCase() === 'qashop');
   const [appConfig, setAppConfig] = useState({});
   const [stats, setStats] = useState({});
   const [allAccounts, setAllAccounts] = useState([]);
@@ -45,13 +56,17 @@ export const AppProvider = ({ children }) => {
   const login = async (username, password, type = 'facebook') => {
     try {
       const result = await api('POST', '/auth/login', { username, password, provider: type });
+      // Cache API chi theo URL (vd /orders/sku-counts?...) -> dang nhap user khac (fb -> qashop) ma
+      // khong qua Dang xuat se doc lai so don cua shop cu. Luon xoa khi dang nhap.
+      sessionStorage.clear();
+      clearResponseCache();
       localStorage.setItem('adsctrl-token', result.token);
-      localStorage.setItem('adsctrl-provider', result.user?.provider || type);
+      localStorage.setItem('adsctrl-provider', toAppProvider(result.user?.provider || type));
       localStorage.setItem('adsctrl-user', JSON.stringify(result.user || null));
       setGeminiKeyStatus(Boolean(result.user?.hasGeminiKey));
       setCurrentUser(result.user || null);
       setIsAuthenticated(true);
-      setProvider(result.user?.provider || type);
+      setProvider(toAppProvider(result.user?.provider || type));
       notify.success('Dang nhap thanh cong');
       return true;
     } catch (error) {

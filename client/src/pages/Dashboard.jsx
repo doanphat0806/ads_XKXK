@@ -255,7 +255,7 @@ const recentReturnFromDate = (days) => {
   return d.toISOString().split('T')[0];
 };
 const sumReturnStatsForCampaign = (campaignName, statsBySku) => {
-  const keys = findCampaignSkuKeys(campaignName, key => Boolean(statsBySku[key]));
+  const keys = findCampaignSkuKeys(campaignName, key => Boolean(statsBySku[key]), statsBySku);
   if (!keys.length) return EMPTY_RETURN_STATS;
   if (keys.length === 1) return toReturnStats(statsBySku[keys[0]]);
   // Camp nhieu ma -> cong don ti le hoan cua cac ma

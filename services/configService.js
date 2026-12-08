@@ -15,42 +15,53 @@ const APP_CONFIG_CACHE_TTL_MS = 30 * 1000;
 // luu Dong deal xoa cache -> moi cho can fbToken/cau hinh nho (auto rule tung TKQC...) lai tai + parse 3MB.
 // Doc state do qua getDealStopConfig(). Moi lenh ghi Config deu $set dung truong nen bo truong nay khoi cache an toan.
 const DEAL_STOP_STATE_FIELD = 'dealStopOrderState';
+// Moi shop 1 bang Dong deal: shop chinh 'dealStopOrderState', shop do nam (qashop) 'dealStopOrderStateQashop'
+const DEAL_STOP_STATE_FIELDS = { main: DEAL_STOP_STATE_FIELD, qashop: 'dealStopOrderStateQashop' };
+
+function getDealStopStateField(scope = 'main') {
+  return DEAL_STOP_STATE_FIELDS[scope] || DEAL_STOP_STATE_FIELD;
+}
 
 async function getAppConfig(options = {}) {
   if (!options.fresh && appConfigCache && Date.now() - appConfigCachedAt < APP_CONFIG_CACHE_TTL_MS) {
     return appConfigCache;
   }
-  const config = await Config.findOne({ key: 'app' }).select(`-${DEAL_STOP_STATE_FIELD}`).lean();
+  const config = await Config.findOne({ key: 'app' })
+    .select(Object.values(DEAL_STOP_STATE_FIELDS).map(field => `-${field}`).join(' '))
+    .lean();
   appConfigCache = config || {};
   appConfigCachedAt = Date.now();
   return appConfigCache;
 }
 
-let dealStopConfigCache = null;
-let dealStopConfigCachedAt = 0;
+// Cache theo shop: { [scope]: { value, at } }
+const dealStopConfigCache = new Map();
 
-// Tra ve { dealStopOrderState } (cung dang voi config cu: config.dealStopOrderState)
+// Tra ve { dealStopOrderState } cua shop (cung dang voi config cu: config.dealStopOrderState)
 async function getDealStopConfig(options = {}) {
-  if (!options.fresh && dealStopConfigCache && Date.now() - dealStopConfigCachedAt < APP_CONFIG_CACHE_TTL_MS) {
-    return dealStopConfigCache;
+  const scope = options.scope || 'main';
+  const cached = dealStopConfigCache.get(scope);
+  if (!options.fresh && cached && Date.now() - cached.at < APP_CONFIG_CACHE_TTL_MS) {
+    return cached.value;
   }
-  const config = await Config.findOne({ key: 'app' }).select(DEAL_STOP_STATE_FIELD).lean();
-  dealStopConfigCache = config || {};
-  dealStopConfigCachedAt = Date.now();
-  return dealStopConfigCache;
+  const field = getDealStopStateField(scope);
+  const config = await Config.findOne({ key: 'app' }).select(field).lean();
+  const value = { dealStopOrderState: config?.[field] || {} };
+  dealStopConfigCache.set(scope, { value, at: Date.now() });
+  return value;
 }
 
 // Chi doc moc updatedAt cua bang Dong deal (cho client poll 30s, khong tai ca state)
-async function getDealStopStateUpdatedAt() {
-  const config = await Config.findOne({ key: 'app' }).select(`${DEAL_STOP_STATE_FIELD}.updatedAt`).lean();
-  return config?.[DEAL_STOP_STATE_FIELD]?.updatedAt || '';
+async function getDealStopStateUpdatedAt(scope = 'main') {
+  const field = getDealStopStateField(scope);
+  const config = await Config.findOne({ key: 'app' }).select(`${field}.updatedAt`).lean();
+  return config?.[field]?.updatedAt || '';
 }
 
 function clearAppConfigCache() {
   appConfigCache = null;
   appConfigCachedAt = 0;
-  dealStopConfigCache = null;
-  dealStopConfigCachedAt = 0;
+  dealStopConfigCache.clear();
 }
 
 function pickDefinedValue(...values) {
@@ -155,6 +166,7 @@ module.exports = {
   getAppConfig,
   getDealStopConfig,
   getDealStopStateUpdatedAt,
+  getDealStopStateField,
   clearAppConfigCache,
   pickDefinedValue,
   getShopeeAutoMinSpendLimit,

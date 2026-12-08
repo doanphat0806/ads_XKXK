@@ -4,6 +4,7 @@ const express = require('express');
 const User = require('../models/User');
 const { verifyPassword, normalizeUsername, createAuthToken } = require('../utils/authUtils');
 const { ensureDefaultUsers } = require('../services/userService');
+const { getFeatureFlags } = require('../utils/features');
 
 const router = express.Router();
 
@@ -35,7 +36,8 @@ router.post('/login', async (req, res) => {
         username: user.username,
         displayName: user.displayName || user.username,
         provider: user.provider,
-        hasGeminiKey: Boolean(user.geminiKey)
+        hasGeminiKey: Boolean(user.geminiKey),
+        features: getFeatureFlags(user)
       }
     });
   } catch (error) {
@@ -54,7 +56,8 @@ router.get('/me', async (req, res) => {
       username: req.currentUser.username,
       displayName: req.currentUser.displayName || req.currentUser.username,
       provider: req.currentUser.provider,
-      hasGeminiKey: Boolean(req.currentUser.geminiKey)
+      hasGeminiKey: Boolean(req.currentUser.geminiKey),
+      features: getFeatureFlags(req.currentUser)
     }
   });
 });

@@ -7,6 +7,8 @@ const { scheduleNewAccountHistorySync } = require('../services/newAccountSyncSer
 const { setAccountSyncProgress, markAccountsQueued } = require('../services/accountSyncProgressService');
 const { snapshotAccountsToLedger } = require('../services/shopeeAdSpendLedgerService');
 const { buildMetaExtraGroupFields, buildMetaExtraProjectField, compactMetaExtraRows } = require('../utils/metaExtraMetrics');
+// Shop POS cua user dang dang nhap (main | qashop) -> loc don dung shop
+const { getShopScopeFromReq } = require('../services/posShopService');
 
 function registerLegacyRoutes(app, deps = {}) {
   const routeDeps = Object.create(deps);
@@ -98,7 +100,7 @@ app.get('/api/stats', async (req, res) => {
       totalOrders = 0;
       ordersError = '';
       try {
-        totalOrders = await Order.countDocuments(buildOrderQuery({ fromDate: fDate, toDate: tDate }));
+        totalOrders = await Order.countDocuments(buildOrderQuery({ fromDate: fDate, toDate: tDate, shopScope: getShopScopeFromReq(req) }));
       } catch (error) {
         ordersError = error.message;
       }
@@ -180,7 +182,7 @@ app.post('/api/accounts', async (req, res) => {
     if (!payload.name || !payload.adAccountId) {
       return res.status(400).json({ error: 'Thieu ten tai khoan hoac Ad Account ID' });
     }
-    const providerNameError = getAccountProviderNameError(payload.provider, payload.name);
+    const providerNameError = getAccountProviderNameError(payload.provider, payload.name, req.currentUser);
     if (providerNameError) return res.status(400).json({ error: providerNameError });
     if (!isValidAdAccountId(payload.adAccountId, payload.provider)) {
       return res.status(400).json({
@@ -442,7 +444,7 @@ app.post('/api/accounts/bulk', async (req, res) => {
         if (!payload.name || !payload.adAccountId) {
           throw new Error('Thieu ten tai khoan hoac Ad Account ID');
         }
-        const providerNameError = getAccountProviderNameError(payload.provider, payload.name);
+        const providerNameError = getAccountProviderNameError(payload.provider, payload.name, req.currentUser);
         if (providerNameError) throw new Error(providerNameError);
         if (!isValidAdAccountId(payload.adAccountId, payload.provider)) {
           throw new Error(payload.provider === 'shopee'
@@ -493,7 +495,7 @@ app.put('/api/accounts/:id', async (req, res) => {
     }
     const nextProvider = updates.provider || existingAccount.provider || 'facebook';
     const nextName = Object.prototype.hasOwnProperty.call(updates, 'name') ? updates.name : existingAccount.name;
-    const providerNameError = getAccountProviderNameError(nextProvider, nextName);
+    const providerNameError = getAccountProviderNameError(nextProvider, nextName, req.currentUser);
     if (providerNameError) return res.status(400).json({ error: providerNameError });
     if (req.body.linkedPageIds !== undefined) {
       updates.linkedPageIds = Array.isArray(req.body.linkedPageIds) ? req.body.linkedPageIds : [];
@@ -3051,7 +3053,7 @@ app.get('/api/orders', async (req, res) => {
     const limit = parseBoundedInt(req.query.limit, 100, 1, 1000);
     const wantsPaged = req.query.page !== undefined || req.query.limit !== undefined;
 
-    const query = buildOrderQuery({ fromDate, toDate });
+    const query = buildOrderQuery({ fromDate, toDate, shopScope: getShopScopeFromReq(req) });
     if (search) {
       const searchRegex = escapeRegExp(search);
       query.$or = [
@@ -3131,7 +3133,8 @@ app.get('/api/orders/hourly-sku-counts', async (req, res) => {
       fromHour: from.hour,
       toHour: to.hour,
       fromMinute: from.minute,
-      toMinute: to.minute
+      toMinute: to.minute,
+      shopScope: getShopScopeFromReq(req)
     });
     res.json({ ok: true, ...stats });
   } catch (error) {
@@ -3167,13 +3170,13 @@ function buildCompactReturnStatsJson(stats) {
   return JSON.stringify({ ok: true, compact: true, returnStatsBySku: compact });
 }
 
-function computeOrderSkuStats(fromDate, toDate, cacheKey) {
+function computeOrderSkuStats(fromDate, toDate, cacheKey, shopScope = 'main') {
   let pending = orderSkuStatsInFlight.get(cacheKey);
   if (!pending) {
     pending = (async () => {
       const { createOrderSkuStatsAccumulator, accumulateOrderSkuStat, finalizeOrderSkuStats } = require('../services/orderService');
       const acc = createOrderSkuStatsAccumulator();
-      const cursor = Order.find(buildOrderQuery({ fromDate, toDate }))
+      const cursor = Order.find(buildOrderQuery({ fromDate, toDate, shopScope }))
         .select(ORDER_SKU_STATS_FIELDS)
         .lean()
         .cursor({ batchSize: 2000 });
@@ -3192,9 +3195,9 @@ function computeOrderSkuStats(fromDate, toDate, cacheKey) {
   return pending;
 }
 
-function refreshLongRangeOrderStats(fromDate, toDate) {
-  const rangeKey = `${fromDate}:${toDate || ''}`;
-  return computeOrderSkuStats(fromDate, toDate, `long:${rangeKey}`).then(stats => {
+function refreshLongRangeOrderStats(fromDate, toDate, shopScope = 'main') {
+  const rangeKey = `${shopScope}:${fromDate}:${toDate || ''}`;
+  return computeOrderSkuStats(fromDate, toDate, `long:${rangeKey}`, shopScope).then(stats => {
     const entry = { stats, at: Date.now(), compactJson: buildCompactReturnStatsJson(stats) };
     longRangeOrderStats.set(rangeKey, entry);
     if (longRangeOrderStats.size > 10) longRangeOrderStats.delete(longRangeOrderStats.keys().next().value);
@@ -3207,14 +3210,15 @@ app.get('/api/orders/sku-counts', async (req, res) => {
     const fromDate = req.query.fromDate || todayStr();
     const { toDate } = req.query;
     const compact = req.query.fields === 'returnStatsBySku';
+    const shopScope = getShopScopeFromReq(req);
 
     if (isLongOrderStatsRange(fromDate, toDate)) {
-      let entry = longRangeOrderStats.get(`${fromDate}:${toDate || ''}`);
+      let entry = longRangeOrderStats.get(`${shopScope}:${fromDate}:${toDate || ''}`);
       if (!entry) {
-        entry = await refreshLongRangeOrderStats(fromDate, toDate);
+        entry = await refreshLongRangeOrderStats(fromDate, toDate, shopScope);
       } else if (Date.now() - entry.at > LONG_RANGE_ORDER_STATS_TTL_MS) {
         // Tinh lai o nen; loi thi giu ban cu, lan sau thu lai
-        refreshLongRangeOrderStats(fromDate, toDate).catch(error => {
+        refreshLongRangeOrderStats(fromDate, toDate, shopScope).catch(error => {
           console.error(`[sku-counts] tinh lai thong ke ${fromDate}..${toDate} loi: ${error.message}`);
         });
       }
@@ -3226,11 +3230,11 @@ app.get('/api/orders/sku-counts', async (req, res) => {
       return;
     }
 
-    const cacheKey = getOrderStatsCacheKey({ fromDate, toDate });
+    const cacheKey = getOrderStatsCacheKey({ fromDate, toDate, shopScope });
     let stats = cacheKey ? orderStatsCache.get(cacheKey) : null;
     const cached = Boolean(stats);
     if (!stats) {
-      stats = await computeOrderSkuStats(fromDate, toDate, cacheKey);
+      stats = await computeOrderSkuStats(fromDate, toDate, cacheKey, shopScope);
       if (cacheKey) {
         orderStatsCache.set(cacheKey, stats);
         if (orderStatsCache.size > 50) {
@@ -3507,6 +3511,7 @@ app.get('/api/return-summary', async (req, res) => {
       return res.status(400).json({ error: 'Khoang ngay khong hop le' });
     }
 
+    const shopScope = getShopScopeFromReq(req);
     const storeKey = userScopedCacheKey(req, `return-summary:${provider}:${fromDate || 'all'}:${toDate || 'all'}`);
     const accountFilter = withUserFilter(req, buildAccountProviderFilter(provider));
     let forceRefresh = refresh;
@@ -3514,7 +3519,7 @@ app.get('/api/return-summary', async (req, res) => {
       getVersion: () => getOrderDataVersion({ fromDate }),
       // Chi lan bam lam moi moi tai lai sheet; cac lan tinh nen sau dung du lieu san co
       compute: () => {
-        const payload = buildReturnSummaryPayload({ accountFilter, provider, fromDate, toDate, refresh: forceRefresh });
+        const payload = buildReturnSummaryPayload({ accountFilter, provider, fromDate, toDate, refresh: forceRefresh, shopScope });
         forceRefresh = false;
         return payload;
       },
@@ -3526,7 +3531,7 @@ app.get('/api/return-summary', async (req, res) => {
   }
 });
 
-async function buildReturnSummaryPayload({ accountFilter, provider, fromDate, toDate, refresh }) {
+async function buildReturnSummaryPayload({ accountFilter, provider, fromDate, toDate, refresh, shopScope = 'main' }) {
   const accounts = await Account.find(accountFilter)
     .select('_id')
     .lean();
@@ -3548,7 +3553,7 @@ async function buildReturnSummaryPayload({ accountFilter, provider, fromDate, to
   });
   const [orderRows, campaignRows] = await Promise.all([
     // Bo cac truong POS khong dung cho Tong hoan (items van can cho ti le hoan theo SP)
-    timed('orders', Order.find(buildOrderQuery({ fromDate, toDate }))
+    timed('orders', Order.find(buildOrderQuery({ fromDate, toDate, shopScope }))
       .select('-customerName -totalPrice -rawData.ad_id -rawData.ads_source -rawData.page_id -rawData.post_id -rawData.marketer -rawData.seller_id -rawData.seller_name -rawData.seller_avatar -rawData.total_price -rawData.cod -rawData.inserted_at -rawData.updated_at -rawData.pos_status_name')
       .limit(200000)
       .lean()),
@@ -3681,7 +3686,8 @@ app.get('/api/orders/deal-stop-rows', async (req, res) => {
       fromDate,
       toDate,
       accountIds: facebookAccounts.map(account => account._id),
-      returnDays: req.query.returnDays
+      returnDays: req.query.returnDays,
+      shopScope: getShopScopeFromReq(req)
     });
 
     res.json({

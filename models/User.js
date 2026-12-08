@@ -4,7 +4,8 @@ const UserSchema = new mongoose.Schema({
   username: { type: String, required: true, unique: true, trim: true, lowercase: true },
   displayName: { type: String, default: '' },
   passwordHash: { type: String, required: true },
-  provider: { type: String, enum: ['facebook', 'shopee', 'oder', 'kho'], default: 'facebook' },
+  // qashop: QC Facebook nhu facebook nhung don lay tu POS shop do nam (posShopService), khong co dat hang/kho
+  provider: { type: String, enum: ['facebook', 'shopee', 'oder', 'kho', 'qashop'], default: 'facebook' },
   fbToken: { type: String, default: '' },
   fbTokenExpiresAt: { type: Date },
   fbTokenLastRefreshTime: { type: Date },
