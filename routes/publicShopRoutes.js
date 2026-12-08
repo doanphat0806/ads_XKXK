@@ -10,7 +10,7 @@ const Campaign = require('../models/Campaign');
 const PurchaseOrder = require('../models/PurchaseOrder');
 const DataPurchaseOrder = require('../models/DataPurchaseOrder');
 const { getDealStopRows } = require('../services/dealStopRowsService');
-const { getAppConfig } = require('../services/configService');
+const { getAppConfig, getDealStopConfig } = require('../services/configService');
 const { orderSourceState } = require('../services/orderSourceState');
 const {
   buildOrderQuery,
@@ -210,7 +210,8 @@ router.get('/', async (req, res) => {
 
     const inv = inventoryAgg[0] || { totalItems: 0, totalQuantity: 0 };
     const ads = adsAgg[0] || { totalSpend: 0, totalMessages: 0, totalClicks: 0, totalImpressions: 0, totalMetaOrders: 0 };
-    const dealStopState = req.appConfig?.dealStopOrderState || {};
+    // getAppConfig khong con chua dealStopOrderState (~3MB) -> doc rieng (co cache 30s)
+    const dealStopState = (await getDealStopConfig())?.dealStopOrderState || {};
     const dealStopTabs = Array.isArray(dealStopState.tabs) ? dealStopState.tabs.length : 0;
 
     res.json({

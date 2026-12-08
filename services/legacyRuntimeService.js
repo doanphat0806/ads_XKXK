@@ -91,6 +91,7 @@ function createLegacyRuntime(app) {
   }
   const {
     buildOrderQuery,
+    buildPendingInventoryOrderQuery,
     getOrderItemsFromRaw,
     getOrderItemSku,
     getOrderItemQuantity,
@@ -683,12 +684,26 @@ function createLegacyRuntime(app) {
     return status.includes('cho hang');
   }
   
-  async function buildInventoryPendingOrderCounts() {
-    // DB: loc san don "Cho hang" (POS status 11) thay vi tai toan bo don; vong for ben duoi van loc lai nhu cu
-    const orders = await Order.find({
-      ...buildOrderQuery({}),
-      $or: [{ 'rawData.status': 11 }, { status: /ch[ờo] h[àa]ng/i }]
-    }).select('status rawData.status rawData.status_name rawData.items').limit(200000).lean();
+  // Thong ke kho / ton kho / xuat file deu goi ham nay: nhieu nguoi mo cung luc chi query 1 lan,
+  // ket qua dung lai 30s (so don cho hang khong can chinh xac tung giay).
+  const INVENTORY_PENDING_CACHE_MS = 30 * 1000;
+  let inventoryPendingCountsCache = null;
+  function buildInventoryPendingOrderCounts() {
+    const now = Date.now();
+    if (inventoryPendingCountsCache && now - inventoryPendingCountsCache.at < INVENTORY_PENDING_CACHE_MS) {
+      return inventoryPendingCountsCache.promise;
+    }
+    const promise = computeInventoryPendingOrderCounts();
+    inventoryPendingCountsCache = { at: now, promise };
+    promise.catch(() => {
+      if (inventoryPendingCountsCache?.promise === promise) inventoryPendingCountsCache = null;
+    });
+    return promise;
+  }
+
+  async function computeInventoryPendingOrderCounts() {
+    // DB: chi lay don "Cho hang" qua index (xem buildPendingInventoryOrderQuery); vong for ben duoi van loc lai nhu cu
+    const orders = await Order.find(buildPendingInventoryOrderQuery()).select('status rawData.status rawData.status_name rawData.items').limit(200000).lean();
   
     const byCode = new Map();
     const byCodeSize = new Map();
@@ -4515,9 +4530,12 @@ function createLegacyRuntime(app) {
       if (isShuttingDown || purchaseOrderSheetRefreshRunning) return;
       purchaseOrderSheetRefreshRunning = true;
       try {
-        await syncDataPurchaseOrdersFromSheet({});
-        clearPurchaseOrderReadCache();
-        console.log('Purchase Order Sheet: synced from Google Sheet.');
+        const result = await syncDataPurchaseOrdersFromSheet({});
+        // Chi xoa cache khi du lieu thuc su doi; truoc day xoa moi phut -> cache Don nhap gan nhu vo dung
+        if (result?.changed !== false) {
+          clearPurchaseOrderReadCache();
+          console.log(`Purchase Order Sheet: synced (ghi ${result?.written ?? '?'}, giu nguyen ${result?.unchanged ?? 0}, xoa ${result?.deleted ?? 0}).`);
+        }
       } catch (err) {
         console.error('Purchase Order Sheet: sync failed:', err.message);
       } finally {

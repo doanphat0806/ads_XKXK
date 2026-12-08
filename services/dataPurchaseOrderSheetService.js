@@ -381,11 +381,35 @@ async function persistDataPurchaseOrderRows({ headers, rows, sourceType, mode = 
   const totals = {
     matched: 0,
     modified: 0,
-    upserted: 0
+    upserted: 0,
+    unchanged: 0
   };
 
-  for (let start = 0; start < rowsToPersist.length; start += BULK_WRITE_SIZE) {
-    const chunk = rowsToPersist.slice(start, start + BULK_WRITE_SIZE);
+  // Che do dong bo sheet: chi ghi dong moi/thay doi (so checksum). Truoc day moi phut ghi lai
+  // TOAN BO dong (batchId/updatedAt doi -> cap nhat ~16 index moi dong) -> DB + event loop bi chan.
+  let rowsToWrite = rowsToPersist;
+  let staleSheetRowNumbers = [];
+  if (!appendMode) {
+    const existingDocs = await DataPurchaseOrder.find({ sourceId: SHEET_ID, sourceName: SHEET_NAME })
+      .select('-_id rowNumber checksum sourceType')
+      .lean();
+    const sheetTypes = new Set(SHEET_SYNC_SOURCE_TYPES);
+    const existingByRow = new Map(existingDocs.map(doc => [doc.rowNumber, doc]));
+    const incomingRowNumbers = new Set(rowsToPersist.map(row => row.rowNumber));
+    rowsToWrite = rowsToPersist.filter(row => {
+      const existing = existingByRow.get(row.rowNumber);
+      return !(existing && sheetTypes.has(existing.sourceType) && existing.checksum === row.checksum);
+    });
+    totals.unchanged = rowsToPersist.length - rowsToWrite.length;
+    // Dong cua lan dong bo sheet truoc khong con trong sheet -> xoa (tuong duong xoa theo batchId cu,
+    // vi moi dong con trong sheet deu da duoc ghi lai hoac giu nguyen)
+    staleSheetRowNumbers = existingDocs
+      .filter(doc => sheetTypes.has(doc.sourceType) && !incomingRowNumbers.has(doc.rowNumber))
+      .map(doc => doc.rowNumber);
+  }
+
+  for (let start = 0; start < rowsToWrite.length; start += BULK_WRITE_SIZE) {
+    const chunk = rowsToWrite.slice(start, start + BULK_WRITE_SIZE);
     const operations = chunk.map(row => {
       const document = rowToDocument(row, { sourceType, batchAt, batchId });
       return {
@@ -414,14 +438,16 @@ async function persistDataPurchaseOrderRows({ headers, rows, sourceType, mode = 
   // Khong duoc xoa theo batchId khac ma khong loc sourceType, vi nhu the se xoa luon
   // cac dong duoc them qua CSV import (mode 'append'), von co batchId rieng va khong
   // thuoc lan dong bo sheet nay - gay mat du lieu vua upload sau moi lan auto-sync.
-  const deleteResult = appendMode
-    ? { deletedCount: 0 }
-    : await DataPurchaseOrder.deleteMany({
+  let deleteResult = { deletedCount: 0 };
+  for (let start = 0; start < staleSheetRowNumbers.length; start += BULK_WRITE_SIZE) {
+    const result = await DataPurchaseOrder.deleteMany({
       sourceId: SHEET_ID,
       sourceName: SHEET_NAME,
       sourceType: { $in: SHEET_SYNC_SOURCE_TYPES },
-      batchId: { $ne: batchId }
+      rowNumber: { $in: staleSheetRowNumbers.slice(start, start + BULK_WRITE_SIZE) }
     });
+    deleteResult = { deletedCount: deleteResult.deletedCount + (result.deletedCount || 0) };
+  }
 
   const totalCount = appendMode
     ? await DataPurchaseOrder.countDocuments({ sourceId: SHEET_ID, sourceName: SHEET_NAME })
@@ -442,6 +468,9 @@ async function persistDataPurchaseOrderRows({ headers, rows, sourceType, mode = 
     matched: totals.matched,
     modified: totals.modified,
     upserted: totals.upserted,
+    unchanged: totals.unchanged,
+    written: rowsToWrite.length,
+    changed: rowsToWrite.length > 0 || (deleteResult.deletedCount || 0) > 0,
     deleted: deleteResult.deletedCount || 0,
     headers,
     sheetId: SHEET_ID,
@@ -468,7 +497,8 @@ async function fetchWithGoogleApi(accessToken = '') {
       timeout: REQUEST_TIMEOUT_MS
     }
   );
-  return mapRows(response.data?.values || [], 'raw');
+  const values = response.data?.values || [];
+  return { rawHash: hashText(JSON.stringify(values)), mapRows: () => mapRows(values, 'raw') };
 }
 
 async function fetchWithGviz() {
@@ -489,13 +519,17 @@ async function fetchWithGviz() {
     throw new Error('Google Sheet không trả về dữ liệu CSV. Kiểm tra quyền share file hoặc đăng nhập Google.');
   }
 
-  return mapRows(parseCsvRows(csv), 'raw');
+  return { rawHash: hashText(csv), mapRows: () => mapRows(parseCsvRows(csv), 'raw') };
 }
 
-async function fetchDataPurchaseOrderRows({ accessToken = '' } = {}) {
+async function fetchDataPurchaseOrderSheet({ accessToken = '' } = {}) {
   return accessToken
     ? fetchWithGoogleApi(accessToken)
     : fetchWithGviz();
+}
+
+async function fetchDataPurchaseOrderRows({ accessToken = '' } = {}) {
+  return (await fetchDataPurchaseOrderSheet({ accessToken })).mapRows();
 }
 
 let purchaseOrderSyncQueue = Promise.resolve();
@@ -510,15 +544,31 @@ function serializePurchaseOrderSync(task) {
   return run;
 }
 
-async function syncDataPurchaseOrdersFromSheet({ accessToken = '' } = {}) {
+// Hash noi dung sheet lan dong bo thanh cong gan nhat. Sheet khong doi -> bo qua parse CSV
+// (chay dong bo, chan event loop) va khong cham DB. Reset khi co ghi khac (import CSV).
+let lastSheetSync = null;
+
+function hashText(text) {
+  return crypto.createHash('sha1').update(String(text)).digest('hex');
+}
+
+async function syncDataPurchaseOrdersFromSheet({ accessToken = '', force = false } = {}) {
   return serializePurchaseOrderSync(async () => {
     try {
-      const result = await fetchDataPurchaseOrderRows({ accessToken });
-      return await persistDataPurchaseOrderRows({
+      const sourceType = accessToken ? 'google_sheet_api' : 'google_sheet_csv';
+      const fetched = await fetchDataPurchaseOrderSheet({ accessToken });
+      if (!force && lastSheetSync && lastSheetSync.rawHash === fetched.rawHash && lastSheetSync.sourceType === sourceType) {
+        return { ...lastSheetSync.result, changed: false, skipped: true, written: 0, deleted: 0 };
+      }
+      const result = fetched.mapRows();
+      lastSheetSync = null;
+      const persisted = await persistDataPurchaseOrderRows({
         headers: result.headers,
         rows: result.rows,
-        sourceType: accessToken ? 'google_sheet_api' : 'google_sheet_csv'
+        sourceType
       });
+      lastSheetSync = { rawHash: fetched.rawHash, sourceType, result: persisted };
+      return persisted;
     } catch (error) {
       await saveDataPurchaseOrderMeta({
         ...(await getDataPurchaseOrderMeta()),
@@ -534,6 +584,8 @@ async function importDataPurchaseOrdersFromCsvText(csvText = '') {
 }
 
 async function importDataPurchaseOrdersFromCsvTextInner(csvText = '') {
+  // Import co the xoa/ghi de dong cua sheet -> lan dong bo sau phai so lai voi DB
+  lastSheetSync = null;
   const rows = parseCsvRows(String(csvText || '').replace(/^\uFEFF/, ''));
   if (!rows.length) {
     throw new Error('File CSV không có dữ liệu');

@@ -11,19 +11,46 @@ let appConfigCache = null;
 let appConfigCachedAt = 0;
 const APP_CONFIG_CACHE_TTL_MS = 30 * 1000;
 
+// dealStopOrderState (bang Dong deal, ~3MB = 99% document) KHONG nam trong getAppConfig: truoc day moi lan
+// luu Dong deal xoa cache -> moi cho can fbToken/cau hinh nho (auto rule tung TKQC...) lai tai + parse 3MB.
+// Doc state do qua getDealStopConfig(). Moi lenh ghi Config deu $set dung truong nen bo truong nay khoi cache an toan.
+const DEAL_STOP_STATE_FIELD = 'dealStopOrderState';
+
 async function getAppConfig(options = {}) {
   if (!options.fresh && appConfigCache && Date.now() - appConfigCachedAt < APP_CONFIG_CACHE_TTL_MS) {
     return appConfigCache;
   }
-  const config = await Config.findOne({ key: 'app' }).lean();
+  const config = await Config.findOne({ key: 'app' }).select(`-${DEAL_STOP_STATE_FIELD}`).lean();
   appConfigCache = config || {};
   appConfigCachedAt = Date.now();
   return appConfigCache;
 }
 
+let dealStopConfigCache = null;
+let dealStopConfigCachedAt = 0;
+
+// Tra ve { dealStopOrderState } (cung dang voi config cu: config.dealStopOrderState)
+async function getDealStopConfig(options = {}) {
+  if (!options.fresh && dealStopConfigCache && Date.now() - dealStopConfigCachedAt < APP_CONFIG_CACHE_TTL_MS) {
+    return dealStopConfigCache;
+  }
+  const config = await Config.findOne({ key: 'app' }).select(DEAL_STOP_STATE_FIELD).lean();
+  dealStopConfigCache = config || {};
+  dealStopConfigCachedAt = Date.now();
+  return dealStopConfigCache;
+}
+
+// Chi doc moc updatedAt cua bang Dong deal (cho client poll 30s, khong tai ca state)
+async function getDealStopStateUpdatedAt() {
+  const config = await Config.findOne({ key: 'app' }).select(`${DEAL_STOP_STATE_FIELD}.updatedAt`).lean();
+  return config?.[DEAL_STOP_STATE_FIELD]?.updatedAt || '';
+}
+
 function clearAppConfigCache() {
   appConfigCache = null;
   appConfigCachedAt = 0;
+  dealStopConfigCache = null;
+  dealStopConfigCachedAt = 0;
 }
 
 function pickDefinedValue(...values) {
@@ -126,6 +153,8 @@ module.exports = {
   AUTO_PAUSE_SHOPEE_HH_ADS_PERCENT,
   AUTO_PAUSE_SHOPEE_MIN_SPEND_LIMIT,
   getAppConfig,
+  getDealStopConfig,
+  getDealStopStateUpdatedAt,
   clearAppConfigCache,
   pickDefinedValue,
   getShopeeAutoMinSpendLimit,

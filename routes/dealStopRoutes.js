@@ -2,7 +2,7 @@
 
 const express = require('express');
 const Config = require('../models/Config');
-const { getAppConfig, clearAppConfigCache } = require('../services/configService');
+const { getDealStopConfig, getDealStopStateUpdatedAt, clearAppConfigCache } = require('../services/configService');
 
 const router = express.Router();
 const DEAL_STOP_ROW_TEXT_LIMIT = 500;
@@ -160,7 +160,7 @@ function normalizeDealStopRowPatch(row = {}, existingRow = {}, code = '') {
 // khong phai tai ca state (rowsByTab rat nang) chi de lay 1 con so.
 router.get('/return-rate-days', async (req, res) => {
   try {
-    const config = await getAppConfig();
+    const config = await getDealStopConfig();
     const days = normalizeDealStopOrderState(config?.dealStopOrderState || {}).returnRateDays;
     res.json({ ok: true, returnRateDays: days > 0 ? days : DEAL_STOP_RETURN_RATE_DAYS_DEFAULT });
   } catch (error) {
@@ -178,7 +178,7 @@ router.put('/return-rate-days', async (req, res) => {
 
     const result = await enqueueDealStopWrite(async () => {
       const now = new Date();
-      const config = await getAppConfig({ fresh: true });
+      const config = await getDealStopConfig({ fresh: true });
       const currentState = normalizeDealStopOrderState(config?.dealStopOrderState || {});
       const updatedAt = now.toISOString();
       // Chi $set 2 truong con, khong ghi lai ca state
@@ -208,9 +208,18 @@ router.put('/return-rate-days', async (req, res) => {
   }
 });
 
+// Client poll 30s chi de biet co ai vua luu khong -> tra moc updatedAt (vai byte) thay vi ca state ~3MB
+router.get('/state/version', async (req, res) => {
+  try {
+    res.json({ ok: true, updatedAt: await getDealStopStateUpdatedAt() });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 router.get('/state', async (req, res) => {
   try {
-    const config = await getAppConfig();
+    const config = await getDealStopConfig();
     const rawState = config?.dealStopOrderState || {};
     const state = normalizeDealStopOrderState(rawState);
     state.directInputByTab = buildDirectInputByTab(rawState);
@@ -235,7 +244,7 @@ async function saveDealStopRow(req, res) {
       // Bat buoc doc du lieu moi nhat (khong dung cache) vi day la thao tac
       // doc-sua-ghi: doc cache cu se lam mat thay doi cua request truoc do
       // (vd: ghi chu vua luu bi ghi de nguoc lai gia tri cu).
-      const config = await getAppConfig({ fresh: true });
+      const config = await getDealStopConfig({ fresh: true });
       const currentState = normalizeDealStopOrderState(config?.dealStopOrderState || {});
       const rowsByTab = normalizeDealStopStateRowsByTab(currentState.rowsByTab);
       const currentRows = Array.isArray(rowsByTab[tabId]) ? rowsByTab[tabId] : [];
@@ -340,7 +349,7 @@ router.put('/state', async (req, res) => {
       // cu tu cache va ghi de len ban vua duoc PATCH luu ngay truoc do. Doc va ghi
       // deu nam trong enqueueDealStopWrite de khong chong lan voi PATCH /state/row
       // dang chay song song (xem comment tren dealStopWriteQueue).
-      const config = await getAppConfig({ fresh: true });
+      const config = await getDealStopConfig({ fresh: true });
       const currentState = normalizeDealStopOrderState(config?.dealStopOrderState || {});
       const incomingState = normalizeDealStopOrderState(req.body?.state || {});
       const directInputByTab = buildDirectInputByTab(currentState);

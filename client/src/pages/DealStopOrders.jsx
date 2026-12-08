@@ -809,8 +809,13 @@ export default function DealStopOrders() {
     mergeInputsRef.current = { activeTab, hiddenCodes, config, actualQtyByCode, returnRateDays };
   }, [activeTab, hiddenCodes, config, actualQtyByCode, returnRateDays]);
 
-  const loadSourceRows = React.useCallback(async () => {
-    if (!stateReady) return;
+  // Request truoc chua xong (co luc ~100s > chu ky tu lam moi 60s) thi dung chung, khong goi chong
+  // len server - truoc day cac lan goi xep chong lam server cang cham.
+  const sourceRowsInFlightRef = React.useRef(null);
+  const loadSourceRows = React.useCallback(() => {
+    if (!stateReady) return Promise.resolve();
+    if (sourceRowsInFlightRef.current) return sourceRowsInFlightRef.current;
+    const run = (async () => {
     try {
       const days = normalizeReturnRateDays(mergeInputsRef.current.returnRateDays);
       const result = await api('GET', `/orders/deal-stop-rows?returnDays=${days}`, null, { timeoutMs: 180000 });
@@ -827,6 +832,9 @@ export default function DealStopOrders() {
     } catch (error) {
       toast.error(`Không lấy được dữ liệu Đơn Hàng: ${error.message}`);
     }
+    })().finally(() => { sourceRowsInFlightRef.current = null; });
+    sourceRowsInFlightRef.current = run;
+    return run;
   }, [stateReady]);
 
   // Neu da co cache tu lan truoc trong phien lam viec, merge ngay khi state (ghi
@@ -939,9 +947,9 @@ export default function DealStopOrders() {
     pollTimerRef.current = window.setInterval(async () => {
       if (isSavingRef.current || isReloadingRef.current) return;
       try {
-        const data = await api('GET', DEAL_STOP_STATE_API, null, { timeoutMs: 15000 });
-        const remoteState = data?.state || {};
-        const serverUpdatedAt = remoteState.updatedAt || '';
+        // Chi lay moc updatedAt (truoc day tai ca state ~3MB moi 30s/tab chi de so moc nay)
+        const data = await api('GET', `${DEAL_STOP_STATE_API}/version`, null, { timeoutMs: 15000 });
+        const serverUpdatedAt = data?.updatedAt || '';
         const knownUpdatedAt = remoteUpdatedAtRef.current;
         if (serverUpdatedAt && knownUpdatedAt && serverUpdatedAt > knownUpdatedAt) {
           applyRemoteState();

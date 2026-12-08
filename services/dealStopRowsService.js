@@ -25,7 +25,9 @@ const {
   getDealStopCampaignCache,
   setDealStopCampaignCache,
   getOrderDerivedCache,
-  setOrderDerivedCache
+  setOrderDerivedCache,
+  getPurchaseOrderReadCache,
+  setPurchaseOrderReadCache
 } = require('../utils/cacheManager');
 const { extractInventoryProductCode, getCampaignSkuCandidates } = require('../utils/productCodeUtils');
 const { getVnDateKeyFromDateValue, dateKeyFromVnOffset } = require('../utils/timeUtils');
@@ -221,6 +223,24 @@ async function buildPurchasePlacedQtyByCode() {
   });
 
   return qtyByCode;
+}
+
+// SL da dat tu don nhap hang: truoc day MOI request deal-stop-rows deu aggregate lai toan bang
+// Don nhap + query PurchaseOrder $in hang chuc nghin ma -> 5-6 request chong nhau = 5-6 lan, ~100s/request.
+// Nay: cache trong purchaseOrderReadCache (TTL ~60s, bi xoa ngay khi du lieu don nhap/SKU thay doi)
+// va gop cac request dong thoi vao MOT lan tinh.
+const PURCHASE_PLACED_QTY_CACHE_KEY = 'deal-stop:purchase-placed-qty';
+let purchasePlacedQtyInFlight = null;
+
+function getPurchasePlacedQtyByCodeCached() {
+  const cached = getPurchaseOrderReadCache(PURCHASE_PLACED_QTY_CACHE_KEY);
+  if (cached) return Promise.resolve(cached);
+  if (!purchasePlacedQtyInFlight) {
+    purchasePlacedQtyInFlight = buildPurchasePlacedQtyByCode()
+      .then(qtyByCode => setPurchaseOrderReadCache(PURCHASE_PLACED_QTY_CACHE_KEY, qtyByCode))
+      .finally(() => { purchasePlacedQtyInFlight = null; });
+  }
+  return purchasePlacedQtyInFlight;
 }
 
 function buildDealStopRows(orderRows = [], campaignRows = []) {
@@ -468,7 +488,7 @@ async function getDealStopRows({ fromDate, toDate, accountIds = [], returnDays =
   // Dong deal tu don + chi phi QC: nho theo khoang ngay + version don; SL da dat (don dat hang) van tinh moi moi lan
   const orderVersion = getOrderDataVersion();
   const dealStopRowsCacheKey = `deal-stop-rows:${dealStopCampaignCacheKey}:${orderVersion}`;
-  const purchasePlacedQtyPromise = buildPurchasePlacedQtyByCode();
+  const purchasePlacedQtyPromise = getPurchasePlacedQtyByCodeCached();
 
   let dealStopRows = getOrderDerivedCache(dealStopRowsCacheKey);
   if (!dealStopRows) {

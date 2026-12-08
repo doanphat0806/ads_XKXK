@@ -33,6 +33,16 @@ function buildOrderQuery({ fromDate, toDate } = {}) {
   return query;
 }
 
+// Don "Cho hang" cho thong ke kho. Nguon POS ghi status = nhan 'Cho hang' (POS_STATUS_LABELS[11])
+// -> so khop chinh xac, di index {status, createdAt}. Truoc day $or rawData.status (khong index) +
+// regex khong neo -> quet TOAN BANG orders (~150k doc) moi lan mo Thong ke kho -> ca server cham.
+const POS_PENDING_INVENTORY_STATUS = 'Chờ hàng';
+function buildPendingInventoryOrderQuery() {
+  const query = buildOrderQuery({});
+  if (orderSourceState.source === 'pos') return { ...query, status: POS_PENDING_INVENTORY_STATUS };
+  return { ...query, $or: [{ 'rawData.status': 11 }, { status: /ch[ờo] h[àa]ng/i }] };
+}
+
 function getOrderItemsFromRaw(raw = {}) {
   return [raw.items, raw.line_items, raw.products, raw.details].find(Array.isArray) || [];
 }
@@ -712,6 +722,7 @@ function buildReturnSummaryOrderStats(orders = [], { fromDate = '', toDate = '' 
 
 module.exports = {
   buildOrderQuery,
+  buildPendingInventoryOrderQuery,
   getOrderItemsFromRaw,
   getOrderItemSku,
   getOrderItemQuantity,

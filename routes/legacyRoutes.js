@@ -3427,8 +3427,12 @@ function buildProductReturnSummary(orderRows = []) {
 // Tong hoan tinh tren toan bo don + chi phi QC (~1 phut). Don POS doi gan nhu moi phut nen cache theo version
 // luon truot -> giu ket qua gan nhat: tra ngay ban cu, tinh lai trong nen (moi khoa chi 1 lan tinh cung luc).
 const RETURN_SUMMARY_FRESH_MS = 5 * 60 * 1000;
-// Khoa duoc mo trong 24h qua -> tu tinh lai moi 5 phut de nguoi mo trang luon co ket qua san
-const RETURN_SUMMARY_KEEP_WARM_MS = 24 * 60 * 60 * 1000;
+// Chi tu tinh lai nen cho vai khoa vua mo gan day. Truoc day moi khoa mo trong 24h deu tinh lai
+// moi 5 phut (~1 phut/lan, tai ~200k don vao RAM) -> nhieu khoang ngay = server tinh lien tuc, lag.
+const RETURN_SUMMARY_KEEP_WARM_MS = parseBoundedInt(process.env.RETURN_SUMMARY_KEEP_WARM_MS, 30 * 60 * 1000, 5 * 60 * 1000, 24 * 60 * 60 * 1000);
+const RETURN_SUMMARY_MAX_WARM_KEYS = parseBoundedInt(process.env.RETURN_SUMMARY_MAX_WARM_KEYS, 3, 0, 50);
+// Khoa khong con duoc lam nong van giu ket qua cu de tra ngay (stale) roi tinh lai khi co nguoi mo
+const RETURN_SUMMARY_RETAIN_MS = 24 * 60 * 60 * 1000;
 const returnSummaryStore = new Map();
 
 function startReturnSummaryCompute(entry, version, compute) {
@@ -3467,10 +3471,15 @@ const returnSummaryWarmTimer = setInterval(() => trackJob('return-summary-warm',
   returnSummaryWarmRunning = true;
   try {
     for (const [storeKey, entry] of returnSummaryStore) {
-      if (Date.now() - (entry.lastRequestedAt || 0) > RETURN_SUMMARY_KEEP_WARM_MS) {
-        if (!entry.pending) returnSummaryStore.delete(storeKey);
-        continue;
+      if (Date.now() - (entry.lastRequestedAt || 0) > RETURN_SUMMARY_RETAIN_MS && !entry.pending) {
+        returnSummaryStore.delete(storeKey);
       }
+    }
+    const warmEntries = [...returnSummaryStore.values()]
+      .filter(entry => Date.now() - (entry.lastRequestedAt || 0) <= RETURN_SUMMARY_KEEP_WARM_MS)
+      .sort((a, b) => (b.lastRequestedAt || 0) - (a.lastRequestedAt || 0))
+      .slice(0, RETURN_SUMMARY_MAX_WARM_KEYS);
+    for (const entry of warmEntries) {
       const version = entry.getVersion();
       if (entry.value && entry.version === version && Date.now() - entry.computedAt < RETURN_SUMMARY_FRESH_MS) continue;
       await startReturnSummaryCompute(entry, version, entry.compute)
@@ -3658,8 +3667,8 @@ app.get('/api/orders/deal-stop-rows', async (req, res) => {
   try {
     const fromDate = String(req.query.fromDate || '').slice(0, 10);
     const toDate = String(req.query.toDate || '').slice(0, 10);
-    const hasValidFromDate = !fromDate || /^d{4}-d{2}-d{2}$/.test(fromDate);
-    const hasValidToDate = !toDate || /^d{4}-d{2}-d{2}$/.test(toDate);
+    const hasValidFromDate = !fromDate || /^\d{4}-\d{2}-\d{2}$/.test(fromDate);
+    const hasValidToDate = !toDate || /^\d{4}-\d{2}-\d{2}$/.test(toDate);
     if (!hasValidFromDate || !hasValidToDate || (fromDate && toDate && fromDate > toDate)) {
       return res.status(400).json({ error: 'Khoang ngay khong hop le' });
     }
