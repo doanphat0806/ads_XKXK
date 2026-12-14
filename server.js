@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const compression = require('compression');
 const path = require('path');
+const fs = require('fs');
 const { registerFacebookLoginRoutes } = require('./routes/facebookLoginRoutes');
 const { createLegacyRuntime } = require('./services/legacyRuntimeService');
 const { startPosOrderSync, stopPosOrderSync } = require('./services/posOrderService');
@@ -22,6 +23,32 @@ app.use(cors());
 app.use(compression());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// Tra file nen san (.br/.gz tao boi client/scripts/precompress.js) neu trinh duyet ho tro.
+// Dat Content-Encoding truoc nen middleware compression() bo qua, khong nen lai lan nua.
+const precompressedExists = new Map();
+const ASSET_CONTENT_TYPES = { '.js': 'application/javascript; charset=UTF-8', '.css': 'text/css; charset=UTF-8', '.svg': 'image/svg+xml', '.json': 'application/json; charset=UTF-8' };
+app.use('/assets', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const ext = path.extname(req.path).toLowerCase();
+  const contentType = ASSET_CONTENT_TYPES[ext];
+  if (!contentType || req.path.includes('..')) return next();
+  const accept = String(req.headers['accept-encoding'] || '');
+  const encoding = /\bbr\b/.test(accept) ? 'br' : /\bgzip\b/.test(accept) ? 'gzip' : '';
+  if (!encoding) return next();
+  const filePath = path.join(publicDir, 'assets', `${req.path}${encoding === 'br' ? '.br' : '.gz'}`);
+  if (!precompressedExists.has(filePath)) precompressedExists.set(filePath, fs.existsSync(filePath));
+  if (!precompressedExists.get(filePath)) return next();
+  res.setHeader('Content-Encoding', encoding);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Vary', 'Accept-Encoding');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  return res.sendFile(filePath, { headers: { 'Content-Type': contentType } }, error => {
+    if (error) {
+      precompressedExists.delete(filePath);
+      if (!res.headersSent) next();
+    }
+  });
+});
 // File trong /assets co hash trong ten (Vite) -> trinh duyet nho lau dai; index.html luon hoi lai de lay ban build moi
 app.use('/assets', express.static(path.join(publicDir, 'assets'), { maxAge: '365d', immutable: true }));
 // Chunk cu khong con sau khi build lai -> 404 thay vi tra index.html (trinh duyet bao loi MIME kho hieu)
