@@ -9,6 +9,7 @@ const Account = require('../models/Account');
 const Campaign = require('../models/Campaign');
 const PurchaseOrder = require('../models/PurchaseOrder');
 const DataPurchaseOrder = require('../models/DataPurchaseOrder');
+const User = require('../models/User');
 const { getDealStopRows } = require('../services/dealStopRowsService');
 const { getAppConfig, getDealStopConfig } = require('../services/configService');
 const { orderSourceState } = require('../services/orderSourceState');
@@ -29,6 +30,29 @@ const router = express.Router();
 
 const POS_SHOPS_CACHE_TTL_MS = 5 * 60 * 1000;
 let posShopCache = { apiKey: '', shopId: '', data: null, at: 0 };
+
+// User bi loai khoi External API: tai khoan QC va ton kho cua ho khong duoc tra ra.
+// Doi bang env PUBLIC_SHOP_EXCLUDED_USERNAMES (phan cach dau phay), mac dinh 'phat2'.
+const EXCLUDED_USERNAMES = String(process.env.PUBLIC_SHOP_EXCLUDED_USERNAMES ?? 'phat2')
+  .split(',')
+  .map(name => name.trim().toLowerCase())
+  .filter(Boolean);
+const EXCLUDED_OWNERS_CACHE_TTL_MS = 60 * 1000;
+let excludedOwnersCache = { ids: [], at: 0 };
+
+async function getExcludedOwnerIds() {
+  if (!EXCLUDED_USERNAMES.length) return [];
+  const now = Date.now();
+  if (now - excludedOwnersCache.at < EXCLUDED_OWNERS_CACHE_TTL_MS) return excludedOwnersCache.ids;
+  const users = await User.find({ username: { $in: EXCLUDED_USERNAMES } }).select('_id').lean();
+  excludedOwnersCache = { ids: users.map(user => user._id), at: now };
+  return excludedOwnersCache.ids;
+}
+
+// $nin van giu lai ban ghi khong co ownerUserId (du lieu cu dung chung)
+function excludeOwners(query, ownerIds) {
+  return ownerIds.length ? { ...query, ownerUserId: { $nin: ownerIds } } : query;
+}
 
 function getTodayVnDate() {
   return new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -71,6 +95,7 @@ async function authenticateShopApiKey(req, res, next) {
     }
 
     req.appConfig = config;
+    req.excludedOwnerIds = await getExcludedOwnerIds();
     return next();
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -155,6 +180,7 @@ router.get('/', async (req, res) => {
     const [shopInfo, inventoryAgg, skuStats, accounts, dataPoCount, poStatusAgg] = await Promise.all([
       fetchPancakeShopDetails(req.appConfig),
       InventoryItem.aggregate([
+        { $match: excludeOwners({}, req.excludedOwnerIds) },
         {
           $group: {
             _id: null,
@@ -179,7 +205,7 @@ router.get('/', async (req, res) => {
         }
         return finalizeOrderSkuStats(acc);
       })(),
-      Account.find(accountQuery).select('_id status provider').lean(),
+      Account.find(excludeOwners(accountQuery, req.excludedOwnerIds)).select('_id status provider').lean(),
       DataPurchaseOrder.countDocuments({}),
       PurchaseOrder.aggregate([
         { $group: { _id: { $ifNull: ['$status', ''] }, count: { $sum: 1 } } }
@@ -362,7 +388,7 @@ router.get('/inventory', async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
 
-    const query = {};
+    const query = excludeOwners({}, req.excludedOwnerIds);
     if (warehouse) query.warehouseName = warehouse;
     if (search) {
       const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -403,7 +429,7 @@ router.get('/ads/accounts', async (req, res) => {
       ? { provider: providerFilter }
       : {};
 
-    const accounts = await Account.find(accountQuery)
+    const accounts = await Account.find(excludeOwners(accountQuery, req.excludedOwnerIds))
       .select('_id name provider adAccountId status autoEnabled lastChecked spendThreshold checkInterval')
       .sort({ createdAt: -1 })
       .lean();
@@ -499,7 +525,7 @@ router.get('/ads', async (req, res) => {
     const accountQuery = providerFilter === 'facebook' || providerFilter === 'shopee'
       ? { provider: providerFilter }
       : {};
-    const accounts = await Account.find(accountQuery)
+    const accounts = await Account.find(excludeOwners(accountQuery, req.excludedOwnerIds))
       .select('_id name provider adAccountId')
       .lean();
     const accountMap = new Map(accounts.map(acc => [String(acc._id), acc]));
@@ -713,7 +739,7 @@ router.get('/deal-stop', async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 100));
 
-    const facebookAccounts = await Account.find({ provider: 'facebook' }).select('_id').lean();
+    const facebookAccounts = await Account.find(excludeOwners({ provider: 'facebook' }, req.excludedOwnerIds)).select('_id').lean();
     let rows = await getDealStopRows({
       fromDate,
       toDate,
