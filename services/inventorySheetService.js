@@ -106,6 +106,8 @@ function mergeRowNumbers(current = [], incoming = []) {
     .sort((a, b) => a - b);
 }
 
+const INVENTORY_SHEET_CLOSED_QTY_COLUMN_INDEX = 8; // cot I
+
 function getInventorySheetPriceColumnIndex(csvRows = []) {
   if (!csvRows.length) return -1;
   const headerRow1 = csvRows[0] || [];
@@ -149,7 +151,8 @@ function mapInventorySizeGridRows(csvRows = [], options = {}) {
   const codeIndex = headerRow1.findIndex(cell => normalizeHeader(cell) === 'ma');
   const colorIndex = headerRow1.findIndex(cell => normalizeHeader(cell) === 'mau');
   const noteIndex = headerRow1.findIndex(cell => normalizeHeader(cell).includes('ghichu'));
-  const totalIndex = headerRow1.findIndex(cell => normalizeHeader(cell).includes('slchot'));
+  // SL chot nam co dinh o cot I (index 8) trong sheet bang kho
+  const totalIndex = INVENTORY_SHEET_CLOSED_QTY_COLUMN_INDEX;
   const priceIndex = getInventorySheetPriceColumnIndex(csvRows);
   const sizeColumns = headerRow2
     .map((cell, index) => (isSizeHeader(cell) ? { index, label: normalizeSizeLabel(cell) } : null))
@@ -175,12 +178,10 @@ function mapInventorySizeGridRows(csvRows = [], options = {}) {
       if (value > 0) sizeValues[label] = value;
       quantity += value;
     });
+    // sheetTotalQuantity = SL chot (cot I), khong phai ton kho nen khong dung lam fallback cho quantity
     const sheetTotalQuantity = totalIndex >= 0
       ? Math.max(0, parseSheetNumber(getCell(row, totalIndex), 0))
       : 0;
-    if (!quantity && sheetTotalQuantity > 0) {
-      quantity = sheetTotalQuantity;
-    }
 
     const color = getCell(row, colorIndex);
     const note = getCell(row, noteIndex);

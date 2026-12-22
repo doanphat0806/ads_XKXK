@@ -24,6 +24,10 @@ const SHOPEE_GENDER_OPTIONS = [
   { value: 'female', label: 'Nu' },
   { value: 'male', label: 'Nam' }
 ];
+const FB_CTA_OPTIONS = [
+  { value: 'MESSAGE_PAGE', label: 'Gui tin nhan' },
+  { value: 'NO_BUTTON', label: 'Khong them' }
+];
 const AD_NAME_PREFIX_OPTIONS = ['PHAT', 'BINH', 'HIEU'];
 const AD_STATUS_OPTIONS = ['Sale', 'Sẵn', 'Win', 'Test', 'XA'];
 const FACEBOOK_DEFAULT_BID_AMOUNT = 5000;
@@ -142,6 +146,7 @@ export default function CreateCampaign() {
   );
   const [bidAmount, setBidAmount] = useState(SHOPEE_DEFAULT_BID_AMOUNT);
   const [fbBidMode, setFbBidMode] = useState('normal');
+  const [fbCallToActionType, setFbCallToActionType] = useState('MESSAGE_PAGE');
   const [fbBidAmount, setFbBidAmount] = useState(FACEBOOK_DEFAULT_BID_AMOUNT);
   const [campaignStartTime, setCampaignStartTime] = useState(getDefaultCampaignStartTime);
   const [ageMin, setAgeMin] = useState(
@@ -460,7 +465,7 @@ export default function CreateCampaign() {
         ageMax,
         ...(selectedProvider === 'shopee'
           ? { bidAmount, callToActionType: shopeeCallToActionType, gender: shopeeGender }
-          : { adNamePrefix, adNameStatus, fbBidMode, ...(fbBidMode === 'bid' ? { fbBidAmount } : {}) }),
+          : { adNamePrefix, adNameStatus, callToActionType: fbCallToActionType, fbBidMode, ...(fbBidMode === 'bid' ? { fbBidAmount } : {}) }),
         pageId: selectedPage?.id || ''
       }, {
         timeoutMs: 15 * 60 * 1000
@@ -705,6 +710,12 @@ export default function CreateCampaign() {
                       <option key={status} value={status}>{status}</option>
                     ))}
                   </select>
+                  <label style={{ marginTop: '8px' }}>Nut keu goi hanh dong</label>
+                  <select value={fbCallToActionType} onChange={e => setFbCallToActionType(e.target.value)}>
+                    {FB_CTA_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
                   <label style={{ marginTop: '8px' }}>Chế độ giá thầu</label>
                   <select value={fbBidMode} onChange={e => setFbBidMode(e.target.value)}>
                     {FB_BID_MODE_OPTIONS.map(opt => (
@@ -789,6 +800,9 @@ export default function CreateCampaign() {
                 {(campaignCreateResult.created || []).map(item => (
                   <div key={`${item.code}-${item.campaignId}`} style={{ fontSize: '11px', color: 'var(--muted2)', fontFamily: 'var(--mono)', marginBottom: '4px' }}>
                     {item.code} - {item.campaignId} - {item.startTimeDisplay || campaignCreateResult.startTimeDisplay}
+                    {item.callToActionWarning && (
+                      <div style={{ color: 'var(--y, #d97706)' }}>{item.callToActionWarning}</div>
+                    )}
                   </div>
                 ))}
               </div>

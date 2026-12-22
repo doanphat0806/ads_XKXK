@@ -13,6 +13,18 @@ const POST_CALL_TO_ACTION_OPTIONS = [
   { value: '', label: 'Khong them nut' },
   { value: 'MESSAGE_PAGE', label: 'Gui tin nhan' }
 ];
+// Mac dinh co nut "Gui tin nhan": camp luot mua qua tin nhan bat buoc bai viet co nut nay,
+// app khong tu gan nut o creative duoc (FB bao #3 thieu quyen).
+const POST_CALL_TO_ACTION_STORAGE_KEY = 'adsctrl:post-cta';
+const DEFAULT_POST_CALL_TO_ACTION = 'MESSAGE_PAGE';
+
+function readSavedPostCallToAction() {
+  try {
+    const saved = localStorage.getItem(POST_CALL_TO_ACTION_STORAGE_KEY);
+    if (saved !== null && POST_CALL_TO_ACTION_OPTIONS.some(option => option.value === saved)) return saved;
+  } catch {}
+  return DEFAULT_POST_CALL_TO_ACTION;
+}
 
 function normalizeSearch(value) {
   return String(value || '')
@@ -87,7 +99,7 @@ export default function CreaterPage() {
   const [selectedPageId, setSelectedPageId] = useState('');
   const [message, setMessage] = useState('');
   const [link, setLink] = useState('');
-  const [callToActionType, setCallToActionType] = useState('');
+  const [callToActionType, setCallToActionType] = useState(readSavedPostCallToAction);
   const [mediaFiles, setMediaFiles] = useState([]);
   const [publishing, setPublishing] = useState(false);
   const [publishResult, setPublishResult] = useState(null);
@@ -344,7 +356,7 @@ export default function CreaterPage() {
       }
       setMessage('');
       setLink('');
-      setCallToActionType('');
+      setCallToActionType(readSavedPostCallToAction());
       setMediaFiles([]);
       toast.success(
         result.mode === 'video'
@@ -654,14 +666,17 @@ export default function CreaterPage() {
                     <label>Nut hanh dong</label>
                     <select
                       value={callToActionType}
-                      onChange={e => setCallToActionType(e.target.value)}
+                      onChange={e => {
+                        setCallToActionType(e.target.value);
+                        try { localStorage.setItem(POST_CALL_TO_ACTION_STORAGE_KEY, e.target.value); } catch {}
+                      }}
                     >
                       {POST_CALL_TO_ACTION_OPTIONS.map(option => (
                         <option key={option.value || 'none'} value={option.value}>{option.label}</option>
                       ))}
                     </select>
                     <div className="inline-note">
-                      Chon "Gui tin nhan" de them nut Messenger cho bai feed. Khong ap dung cho reels video.
+                      Mac dinh "Gui tin nhan" (can de len camp luot mua qua tin nhan). Khong ap dung cho reels video.
                     </div>
                   </div>
 

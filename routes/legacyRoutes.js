@@ -10,6 +10,35 @@ const { buildMetaExtraGroupFields, buildMetaExtraProjectField, compactMetaExtraR
 // Shop POS cua user dang dang nhap (main | qashop) -> loc don dung shop
 const { getShopScopeFromReq } = require('../services/posShopService');
 
+// Mau tin nhan chao Messenger cho ad co nut "Gui tin nhan" (cau truc lay tu creative Ads Manager tao ra).
+// Noi dung hien cho khach nen giu tieng Viet co dau.
+const MESSENGER_WELCOME_TEXT = 'Chào {{user_first_name}}! Shop có thể giúp gì cho bạn ạ?';
+const MESSENGER_FOLLOW_UP_TEXT = 'Xin chào {{user_first_name}}! Bạn có thắc mắc nào cần trao đổi thêm với shop không ạ?';
+const MESSENGER_PAGE_WELCOME_MESSAGE = JSON.stringify({
+  auto_follow_up: { text: MESSENGER_FOLLOW_UP_TEXT },
+  auto_follow_up_disabled: false,
+  reengagement: { text: MESSENGER_FOLLOW_UP_TEXT, include_products: false },
+  reengagement_disabled: false,
+  type: 'VISUAL_EDITOR',
+  version: 2,
+  landing_screen_type: 'welcome_message',
+  media_type: 'text',
+  text_format: {
+    customer_action_type: 'ice_breakers',
+    message: {
+      ice_breakers: [
+        { title: 'Sản phẩm còn hàng không ạ?', response: null },
+        { title: 'Tư vấn size giúp mình với', response: null },
+        { title: 'Phí ship bao nhiêu vậy shop?', response: null }
+      ],
+      quick_replies: [],
+      text: MESSENGER_WELCOME_TEXT
+    }
+  },
+  user_edit: false,
+  surface: 'visual_editor_new'
+});
+
 function registerLegacyRoutes(app, deps = {}) {
   const routeDeps = Object.create(deps);
   routeDeps.app = app;
@@ -1334,6 +1363,11 @@ app.post('/api/campaigns/create-from-posts', async (req, res) => {
       ? SHOPEE_CAMPAIGN_BID_STRATEGY
       : (fbBidMode === 'bid' ? 'LOWEST_COST_WITH_BID_CAP' : DEFAULT_CAMPAIGN_BID_STRATEGY);
     const shopeeCallToActionType = normalizeShopeeCallToActionType(req.body.callToActionType);
+    // Camp Facebook (dich MESSENGER): nut "Gui tin nhan" (MESSAGE_PAGE) hoac khong gan nut
+    const fbCallToActionType = !isShopee && String(req.body.callToActionType || '').trim().toUpperCase() === 'MESSAGE_PAGE'
+      ? 'MESSAGE_PAGE'
+      : 'NO_BUTTON';
+    const callToActionTypeForResult = isShopee ? shopeeCallToActionType : fbCallToActionType;
     const campaignGender = isShopee ? parseCampaignGender(req.body.gender) : 'female';
     const genderTargeting = getMetaGenderTargeting(campaignGender);
 
@@ -1469,14 +1503,42 @@ app.post('/api/campaigns/create-from-posts', async (req, res) => {
           creativePayload.link_url = destinationUrl;
         }
 
-        const creative = await fbPost(fbToken, `${acctId}/adcreatives`, creativePayload, FB_CAMPAIGN_CREATE_REQUEST_OPTIONS);
+        let callToActionWarning = '';
+        const createAdWithCreative = async (payload) => {
+          const nextCreative = await fbPost(fbToken, `${acctId}/adcreatives`, payload, FB_CAMPAIGN_CREATE_REQUEST_OPTIONS);
+          const nextAd = await fbPost(fbToken, `${acctId}/ads`, {
+            name: finalAdName,
+            adset_id: adSet.id,
+            creative: { creative_id: nextCreative.id },
+            status: 'ACTIVE'
+          }, FB_CAMPAIGN_CREATE_REQUEST_OPTIONS);
+          return { creative: nextCreative, ad: nextAd };
+        };
 
-        const ad = await fbPost(fbToken, `${acctId}/ads`, {
-          name: finalAdName,
-          adset_id: adSet.id,
-          creative: { creative_id: creative.id },
-          status: 'ACTIVE'
-        }, FB_CAMPAIGN_CREATE_REQUEST_OPTIONS);
+        let creative;
+        let ad;
+        if (!isShopee && fbCallToActionType === 'MESSAGE_PAGE') {
+          try {
+            ({ creative, ad } = await createAdWithCreative({
+              ...creativePayload,
+              // Giong Ads Manager: nut MESSAGE_PAGE phai di kem page_welcome_message,
+              // thieu no FB bao "noi dung khong tuong thich voi muc tieu" (subcode 1487891)
+              call_to_action_type: 'MESSAGE_PAGE',
+              page_welcome_message: MESSENGER_PAGE_WELCOME_MESSAGE
+            }));
+          } catch (ctaError) {
+            // FB co the tu choi nut "Gui tin nhan" o buoc tao creative hoac tao ad
+            // (vd subcode 1487891 "noi dung khong tuong thich voi muc tieu"). Khi do tao lai
+            // khong co nut, tranh de lai campaign + adset da tao ma khong co ad.
+            if (ctaError.rateLimited) throw ctaError;
+            ({ creative, ad } = await createAdWithCreative(creativePayload));
+            const fbMessage = ctaError.fbData?.error?.error_user_msg || ctaError.message;
+            callToActionWarning = `Khong gan duoc nut "Gui tin nhan" (${fbMessage}), da tao ad khong co nut`;
+            await addLog(account._id, account.name, 'warn', `${cleanCode}: ${callToActionWarning}`);
+          }
+        } else {
+          ({ creative, ad } = await createAdWithCreative(creativePayload));
+        }
 
         await upsertDailyCampaign(account._id, campaign.id, campaignDate, {
           name: baseName,
@@ -1511,7 +1573,8 @@ app.post('/api/campaigns/create-from-posts', async (req, res) => {
             optimizationGoal,
             campaignBidStrategy,
             bidAmount: isShopee ? shopeeBidAmount : undefined,
-            callToActionType: isShopee ? shopeeCallToActionType : undefined,
+            callToActionType: callToActionTypeForResult,
+            ...(callToActionWarning ? { callToActionWarning } : {}),
             gender: isShopee ? campaignGender : 'female',
             destinationUrl: isShopee ? destinationUrl : undefined,
             adName: finalAdName,
@@ -1540,7 +1603,7 @@ app.post('/api/campaigns/create-from-posts', async (req, res) => {
             optimizationGoal,
             campaignBidStrategy,
             bidAmount: isShopee ? shopeeBidAmount : undefined,
-            callToActionType: isShopee ? shopeeCallToActionType : undefined,
+            callToActionType: callToActionTypeForResult,
             gender: isShopee ? campaignGender : 'female',
             destinationUrl: isShopee ? destinationUrl : undefined,
             postPageId: matchedPostInfo?.pageId,
@@ -4001,10 +4064,8 @@ app.get('/api/inventory', async (req, res) => {
 app.get('/api/inventory/summary', async (req, res) => {
   try {
     const googleAccessToken = await getInventoryGoogleAccessToken(req);
-    const [rows, pendingCounts] = await Promise.all([
-      fetchInventorySheetRowsWithGoogleAccess(googleAccessToken),
-      buildInventoryPendingOrderCounts()
-    ]);
+    // SL chot lay tu cot I cua sheet bang kho (row.sheetTotalQuantity)
+    const rows = await fetchInventorySheetRowsWithGoogleAccess(googleAccessToken);
 
     const grouped = new Map();
     for (const row of rows) {
@@ -4017,7 +4078,7 @@ app.get('/api/inventory/summary', async (req, res) => {
         grouped.set(key, {
           productCode: key,
           totalQuantity: 0,
-          pendingQuantity: pendingCounts.byCode.get(key) || 0,
+          pendingQuantity: 0,
           variants: 0,
           warehouses: new Set(),
           barcodes: [],
@@ -4029,6 +4090,7 @@ app.get('/api/inventory/summary', async (req, res) => {
 
       const current = grouped.get(key);
       current.totalQuantity += Number(row.quantity || 0);
+      current.pendingQuantity += Number(row.sheetTotalQuantity || 0);
       current.variants += 1;
       if (row.warehouseName) current.warehouses.add(String(row.warehouseName).trim());
       if (rawBarcode) current.barcodes.push(rawBarcode);
@@ -4065,10 +4127,8 @@ app.get('/api/inventory/summary', async (req, res) => {
 app.get('/api/inventory/summary/export', async (req, res) => {
   try {
     const googleAccessToken = await getInventoryGoogleAccessToken(req);
-    const [rows, pendingCounts] = await Promise.all([
-      fetchInventorySheetRowsWithGoogleAccess(googleAccessToken),
-      buildInventoryPendingOrderCounts()
-    ]);
+    // SL chot lay tu cot I cua sheet bang kho (row.sheetTotalQuantity)
+    const rows = await fetchInventorySheetRowsWithGoogleAccess(googleAccessToken);
 
     const grouped = new Map();
     for (const row of rows) {
@@ -4081,7 +4141,7 @@ app.get('/api/inventory/summary/export', async (req, res) => {
         grouped.set(key, {
           productCode: key,
           totalQuantity: 0,
-          pendingQuantity: pendingCounts.byCode.get(key) || 0,
+          pendingQuantity: 0,
           warehouses: new Set(),
           names: new Set(),
           salePrices: new Set()
@@ -4090,6 +4150,7 @@ app.get('/api/inventory/summary/export', async (req, res) => {
 
       const current = grouped.get(key);
       current.totalQuantity += Number(row.quantity || 0);
+      current.pendingQuantity += Number(row.sheetTotalQuantity || 0);
       if (row.warehouseName) current.warehouses.add(String(row.warehouseName).trim());
       if (row.name) current.names.add(String(row.name).trim());
       if (row.salePrice) current.salePrices.add(String(row.salePrice).trim());
